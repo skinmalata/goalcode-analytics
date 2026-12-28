@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -7,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.football import Fixture, FixtureStatistic, HeadToHead
+from app.models.football import Fixture, FixtureStatistic, HeadToHead, Team
 from app.models.predictions import (
     ModelVersion, Prediction, PredictionFeature, PredictionRun, PredictionSelection,
 )
@@ -40,13 +41,27 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _team_key(name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").strip().lower()).strip("-") or "unknown"
+
+
+async def _canonical_team_ids(session: AsyncSession) -> dict[str, str]:
+    rows = (await session.execute(select(Team))).scalars().all()
+    return {str(t.id): _team_key(t.name) for t in rows}
+
+
 def _naive_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-async def _load_historical_matches(session: AsyncSession, fixture: Fixture) -> list[dict[str, Any]]:
+async def _load_historical_matches(
+    session: AsyncSession,
+    fixture: Fixture,
+    team_ids: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    team_ids = team_ids if team_ids is not None else await _canonical_team_ids(session)
     rows = await session.execute(
         select(Fixture)
         .where(Fixture.status == "finished", Fixture.home_score.is_not(None), Fixture.away_score.is_not(None))
@@ -81,8 +96,8 @@ async def _load_historical_matches(session: AsyncSession, fixture: Fixture) -> l
             "played_at": _naive_utc(f.kickoff_at).isoformat(),
             "competition_id": str(f.competition_id),
             "season_id": str(f.season_id) if f.season_id else None,
-            "home_team_id": str(f.home_team_id),
-            "away_team_id": str(f.away_team_id),
+            "home_team_id": team_ids.get(str(f.home_team_id), str(f.home_team_id)),
+            "away_team_id": team_ids.get(str(f.away_team_id), str(f.away_team_id)),
             "home_score": int(f.home_score),
             "away_score": int(f.away_score),
             "half_time_home_score": f.half_time_home_score,
@@ -92,26 +107,29 @@ async def _load_historical_matches(session: AsyncSession, fixture: Fixture) -> l
     return results
 
 
-async def _load_h2h(session: AsyncSession, home_team_id: str, away_team_id: str) -> list[dict[str, Any]]:
-    from sqlalchemy import or_
-    rows = await session.execute(
-        select(HeadToHead).where(
-            or_(
-                (HeadToHead.home_team_id == home_team_id) & (HeadToHead.away_team_id == away_team_id),
-                (HeadToHead.home_team_id == away_team_id) & (HeadToHead.away_team_id == home_team_id),
-            )
-        ).order_by(HeadToHead.played_at.desc())
-    )
-    return [
-        {
+async def _load_h2h(
+    session: AsyncSession,
+    home_team_id: str,
+    away_team_id: str,
+    team_ids: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    team_ids = team_ids if team_ids is not None else await _canonical_team_ids(session)
+    pair = {home_team_id, away_team_id}
+    rows = await session.execute(select(HeadToHead).order_by(HeadToHead.played_at.desc()))
+    result = []
+    for h in rows.scalars():
+        ht = team_ids.get(str(h.home_team_id), str(h.home_team_id))
+        at = team_ids.get(str(h.away_team_id), str(h.away_team_id))
+        if {ht, at} != pair:
+            continue
+        result.append({
             "played_at": _naive_utc(h.played_at).isoformat(),
-            "home_team_id": str(h.home_team_id),
-            "away_team_id": str(h.away_team_id),
+            "home_team_id": ht,
+            "away_team_id": at,
             "home_score": h.home_score,
             "away_score": h.away_score,
-        }
-        for h in rows.scalars()
-    ]
+        })
+    return result
 
 
 async def _competition_baseline(session: AsyncSession, competition_id: str, history: list[dict[str, Any]]) -> float:
@@ -153,27 +171,30 @@ async def generate_fixture_predictions(
         if age > freshness_threshold_minutes:
             return [], [f"Fixture statistics are stale ({age:.0f} minutes old)"]
 
-    history = await _load_historical_matches(session, fixture)
-    home_sample = sum(1 for m in history if str(m["home_team_id"]) == str(fixture.home_team_id) or str(m["away_team_id"]) == str(fixture.home_team_id))
-    away_sample = sum(1 for m in history if str(m["home_team_id"]) == str(fixture.away_team_id) or str(m["away_team_id"]) == str(fixture.away_team_id))
+    team_ids = await _canonical_team_ids(session)
+    home_key = team_ids.get(str(fixture.home_team_id), str(fixture.home_team_id))
+    away_key = team_ids.get(str(fixture.away_team_id), str(fixture.away_team_id))
+    history = await _load_historical_matches(session, fixture, team_ids)
+    home_sample = sum(1 for m in history if str(m["home_team_id"]) == home_key or str(m["away_team_id"]) == home_key)
+    away_sample = sum(1 for m in history if str(m["home_team_id"]) == away_key or str(m["away_team_id"]) == away_key)
     min_sample = int(model_version.config.get("min_sample_matches", 5))
     if home_sample < min_sample or away_sample < min_sample:
         return [], [f"Insufficient historical matches: home={home_sample}, away={away_sample}, required={min_sample}"]
 
-    h2h = await _load_h2h(session, str(fixture.home_team_id), str(fixture.away_team_id))
+    h2h = await _load_h2h(session, home_key, away_key, team_ids)
     h2h_keys = {(m["played_at"], m["home_score"], m["away_score"]) for m in h2h}
     for m in history:
         ht, at = str(m["home_team_id"]), str(m["away_team_id"])
-        if {ht, at} != {str(fixture.home_team_id), str(fixture.away_team_id)}:
+        if {ht, at} != {home_key, away_key}:
             continue
-        if ht == str(fixture.home_team_id):
+        if ht == home_key:
             hs, as_ = m["home_score"], m["away_score"]
         else:
             hs, as_ = m["away_score"], m["home_score"]
         key = (m["played_at"], hs, as_)
         if key not in h2h_keys:
-            h2h.append({"played_at": m["played_at"], "home_team_id": str(fixture.home_team_id),
-                        "away_team_id": str(fixture.away_team_id), "home_score": hs, "away_score": as_})
+            h2h.append({"played_at": m["played_at"], "home_team_id": home_key,
+                        "away_team_id": away_key, "home_score": hs, "away_score": as_})
             h2h_keys.add(key)
     baseline_goals = await _competition_baseline(session, str(fixture.competition_id), history)
     fixture_dict = {
@@ -181,8 +202,8 @@ async def generate_fixture_predictions(
         "kickoff_at": kickoff.isoformat(),
         "competition_id": str(fixture.competition_id),
         "season_id": str(fixture.season_id) if fixture.season_id else None,
-        "home_team_id": str(fixture.home_team_id),
-        "away_team_id": str(fixture.away_team_id),
+        "home_team_id": home_key,
+        "away_team_id": away_key,
     }
     features = build_features(
         fixture_dict,
@@ -224,8 +245,8 @@ async def generate_fixture_predictions(
                 market=item.market,
                 selection=item.selection,
                 model_probability=item.raw_probability,
-                home_team_id=str(fixture.home_team_id),
-                away_team_id=str(fixture.away_team_id),
+                home_team_id=home_key,
+                away_team_id=away_key,
                 h2h_matches=h2h,
                 recent_matches=history,
                 min_odds=target_odds_min,
