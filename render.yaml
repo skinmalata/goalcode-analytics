@@ -44,25 +44,7 @@ services:
         value: "3.0"
       - key: TARGET_ODDS_MAX
         value: "5.0"
-
-  - type: worker
-    name: goalcode-worker
-    runtime: docker
-    plan: free
-    dockerfilePath: ./workers/Dockerfile
-    dockerContext: .
-    envVars:
-      - key: DATABASE_URL
-        sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_JWT_SECRET
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: DEFAULT_PROVIDER
-        value: sportybet
-      - key: POOL_HORIZON_HOURS
-        value: "48"
       - key: SCHEDULER_INTERVAL_MINUTES
         value: "15"
+      - key: RUN_SCHEDULER_INLINE
+        value: "true"

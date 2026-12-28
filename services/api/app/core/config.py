@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     emergency_pause: bool = False
     auto_publish_predictions: bool = False
     scheduler_interval_minutes: int = 15
+    run_scheduler_inline: bool = False
     job_max_consecutive_failures: int = 3
     football_data_provider: str = "api-football"
     manual_data_file: str = "data/manual-data.json"

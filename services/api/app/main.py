@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -23,8 +24,19 @@ async def lifespan(_app: FastAPI):
     if settings.app_env == "development" and settings.async_database_url.startswith("sqlite"):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+    scheduler_task = None
+    if settings.run_scheduler_inline:
+        from workers.scheduler import run_scheduler
+
+        scheduler_task = asyncio.create_task(run_scheduler())
     logger.info("api_started", environment=settings.app_env)
     yield
+    if scheduler_task is not None:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
