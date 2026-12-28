@@ -32,18 +32,12 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: API_FOOTBALL_KEY
-        sync: false
-      - key: SPORTMONKS_API_KEY
-        sync: false
-      - key: FOOTBALL_DATA_API_KEY
-        sync: false
       - key: CORS_ORIGINS
         sync: false
       - key: PREDICTION_MIN_PROBABILITY
         value: "0.20"
       - key: DEFAULT_PROVIDER
-        value: api-football
+        value: sportybet
       - key: POOL_HORIZON_HOURS
         value: "48"
       - key: TARGET_ODDS_MIN
@@ -66,14 +60,8 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: API_FOOTBALL_KEY
-        sync: false
-      - key: SPORTMONKS_API_KEY
-        sync: false
-      - key: FOOTBALL_DATA_API_KEY
-        sync: false
       - key: DEFAULT_PROVIDER
-        value: api-football
+        value: sportybet
       - key: POOL_HORIZON_HOURS
         value: "48"
       - key: SCHEDULER_INTERVAL_MINUTES

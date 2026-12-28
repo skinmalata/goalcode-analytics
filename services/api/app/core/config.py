@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     scheduler_interval_minutes: int = 15
     job_max_consecutive_failures: int = 3
     football_data_provider: str = "api-football"
+    manual_data_file: str = "data/manual-data.json"
+    sportybet_region: str = "ng"
+    sportybet_api_base_url: str = "https://www.sportybet.com"
     api_football_key: str = ""
     sportmonks_api_key: str = ""
     football_data_api_key: str = ""
