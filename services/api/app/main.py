@@ -70,5 +70,6 @@ async def api_root():
     return {"name": "GoalCode Analytics API", "version": "1.0.0", "docs": "/docs"}
 
 
+app.include_router(health.router)
 for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy):
     app.include_router(module.router, prefix="/api/v1")
