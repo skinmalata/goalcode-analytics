@@ -28,6 +28,7 @@ class ResilientHttpClient:
             headers=headers or {},
             timeout=timeout,
             transport=transport,
+            follow_redirects=True,
         )
         self.max_retries = max_retries
         self.min_interval = 60.0 / max(requests_per_minute, 1)
