@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.providers.api_football import APIFootballProvider
 from app.providers.base import FootballProvider
 from app.providers.football_data import FootballDataOrgProvider
+from app.providers.football_data_csv import FootballDataCsvProvider
 from app.providers.manual import ManualProvider
 from app.providers.sportmonks import SportmonksProvider
 from app.providers.sportybet import SportyBetProvider
@@ -15,6 +16,7 @@ FACTORIES = {
     "sportmonks": (SportmonksProvider, "sportmonks_api_key"),
     "football-data-org": (FootballDataOrgProvider, "football_data_api_key"),
     "sportybet": (SportyBetProvider, None),
+    "football-data-csv": (FootballDataCsvProvider, None),
     "manual": (ManualProvider, None),
 }
 

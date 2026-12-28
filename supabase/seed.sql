@@ -24,6 +24,7 @@ VALUES
     ('fixture-ingestion', 'ingestion', false, '*/30 * * * *', 30),
     ('prediction-generation', 'predictions', false, '*/15 * * * *', 15),
     ('results-grading', 'grading', false, '*/30 * * * *', 30),
+    ('historical-results-backfill', 'historical', false, '0 3 * * 0', 10080),
     ('48h-pool-strategy', 'strategy', false, '*/30 * * * *', 30)
 ON CONFLICT (name) DO NOTHING;
 

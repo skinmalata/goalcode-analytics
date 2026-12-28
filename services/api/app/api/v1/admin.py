@@ -14,7 +14,7 @@ from app.models.admin import AuditLog, AutomationJob, AutomationJobRun, SystemAl
 from app.models.football import DataProvider, Fixture, ProviderSyncLog
 from app.models.predictions import ModelVersion, Prediction, PredictionRun
 from app.models.results import PredictionResult
-from app.providers.registry import configured_provider_slugs, get_default_provider
+from app.providers.registry import configured_provider_slugs, create_provider, get_default_provider
 from app.schemas.admin import DashboardOut, JobOut, ProviderConfigOut, SettingsPatch
 from app.schemas.predictions import PublishRequest
 from app.security.auth import AuthContext, record_audit, require_admin
@@ -168,10 +168,15 @@ async def trigger_predictions(request: Request, auth: AuthContext = Depends(requ
 
 
 @router.post("/ingestion/run")
-async def trigger_ingestion(request: Request, auth: AuthContext = Depends(require_admin), session: AsyncSession = Depends(get_session)):
+async def trigger_ingestion(
+    request: Request,
+    provider_slug: str | None = None,
+    auth: AuthContext = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+):
     if await _paused(session):
         raise ConflictError("System is paused")
-    provider = get_default_provider()
+    provider = create_provider(provider_slug) if provider_slug else get_default_provider()
     log = await run_ingestion(session, provider)
     await record_audit(session, auth=auth, action="ingestion.run", resource_type="provider_sync_log",
                        resource_id=str(log.id), details={"processed": log.records_processed}, request=request)

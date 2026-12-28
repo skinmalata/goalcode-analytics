@@ -37,7 +37,7 @@ async def test_manual_provider_used_without_api_keys(monkeypatch):
     monkeypatch.setattr(settings, "sportmonks_api_key", "")
     monkeypatch.setattr(settings, "football_data_api_key", "")
 
-    assert configured_provider_slugs() == ["sportybet", "manual"]
+    assert configured_provider_slugs() == ["sportybet", "football-data-csv", "manual"]
     assert isinstance(get_default_provider(), SportyBetProvider)
 
 

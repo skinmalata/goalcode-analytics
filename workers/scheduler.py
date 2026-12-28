@@ -20,7 +20,7 @@ from app import models
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
 from app.models.admin import AutomationJob, AutomationJobRun, SystemAlert, SystemSetting
-from app.providers.registry import get_default_provider
+from app.providers.registry import create_provider, get_default_provider
 from app.services.grading_service import grade_completed_fixtures
 from app.services.ingestion_service import run_ingestion
 from app.services.prediction_service import run_prediction_pipeline
@@ -81,6 +81,9 @@ async def execute_job(job_type: str) -> dict:
             elif job_type == "strategy":
                 result = await run_strategy(session, refresh=True)
                 processed = len(result.picks)
+            elif job_type == "historical":
+                log = await run_ingestion(session, create_provider("football-data-csv"))
+                processed = log.records_processed
             else:
                 raise ValueError(f"Unknown job type: {job_type}")
             run.status = "completed"
@@ -106,7 +109,7 @@ async def run_scheduler() -> None:
     logger.info("scheduler_started", interval_minutes=settings.scheduler_interval_minutes)
     while True:
         try:
-            for job_type in ("ingestion", "predictions", "grading", "strategy"):
+            for job_type in ("historical", "ingestion", "predictions", "grading", "strategy"):
                 await execute_job(job_type)
         except Exception as exc:
             logger.exception("scheduler_loop_error", error=str(exc))

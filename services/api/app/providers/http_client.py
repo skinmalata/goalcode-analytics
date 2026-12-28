@@ -50,7 +50,7 @@ class ResilientHttpClient:
                 await asyncio.sleep(self.min_interval - elapsed)
             self._last_request = asyncio.get_event_loop().time()
 
-    async def request_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _request(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
         url = f"{self.base_url}/{path.lstrip('/')}"
         for attempt in range(self.max_retries + 1):
             await self._throttle()
@@ -75,8 +75,16 @@ class ResilientHttpClient:
                 continue
             if response.status_code >= 400:
                 raise ProviderError(f"Provider client error {response.status_code} for {path}")
-            try:
-                return response.json()
-            except ValueError as exc:
-                raise ProviderError(f"Invalid JSON from provider at {path}") from exc
+            return response
         raise ProviderError("Provider request exhausted retries")
+
+    async def request_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        response = await self._request(path, params)
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ProviderError(f"Invalid JSON from provider at {path}") from exc
+
+    async def request_text(self, path: str, params: dict[str, Any] | None = None) -> str:
+        response = await self._request(path, params)
+        return response.text
