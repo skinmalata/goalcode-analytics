@@ -20,7 +20,8 @@ export default function AdminPage() {
     retry: false,
   });
   const action = useMutation({
-    mutationFn: (path: string) => apiFetch<Record<string, unknown>>(path, { method: "POST", auth: true }),
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
+      apiFetch<Record<string, unknown>>(path, { method: "POST", auth: true, body }),
     onSuccess: (data) => { setMessage(JSON.stringify(data)); void queryClient.invalidateQueries({ queryKey: ["admin"] }); },
     onError: (err: Error) => setMessage(err.message),
   });
@@ -60,9 +61,11 @@ export default function AdminPage() {
         ))}
       </div>
       <div className="flex flex-wrap gap-3">
-        <Button onClick={() => action.mutate("/api/v1/admin/predictions/generate")}>Generate predictions</Button>
-        <Button variant="outline" onClick={() => action.mutate("/api/v1/admin/results/grade")}>Grade results</Button>
-        <Button variant="outline" onClick={() => action.mutate("/api/v1/admin/ingestion/run")}>Run ingestion</Button>
+        <Button onClick={() => action.mutate({ path: "/api/v1/admin/ingestion/run?provider_slug=football-data-csv" })}>Backfill history (CSV)</Button>
+        <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/admin/ingestion/run" })}>Run ingestion</Button>
+        <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/admin/predictions/generate" })}>Generate predictions</Button>
+        <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/strategy/run", body: { refresh: true } })}>Run strategy</Button>
+        <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/admin/results/grade" })}>Grade results</Button>
       </div>
       {message && <p className="text-sm text-ink-300">{message}</p>}
       <Card>
