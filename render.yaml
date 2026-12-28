@@ -34,6 +34,8 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: APP_ENV
+        value: production
       - key: PREDICTION_MIN_PROBABILITY
         value: "0.20"
       - key: DEFAULT_PROVIDER
