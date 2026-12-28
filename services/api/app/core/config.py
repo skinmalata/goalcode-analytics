@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[4]
+PACKAGES = ROOT / "packages"
+if str(PACKAGES) not in sys.path:
+    sys.path.insert(0, str(PACKAGES))
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: str = "development"
+    log_level: str = "INFO"
+    api_secret_key: str = ""
+    database_url: str = ""
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_jwt_secret: str = ""
+    cors_origins: str = "http://localhost:3000"
+    rate_limit_per_minute: int = 120
+    prediction_min_probability: float = 0.2
+    prediction_max_selections_per_fixture: int = 6
+    target_odds_min: float = 3.0
+    target_odds_max: float = 5.0
+    pool_horizon_hours: int = 48
+    pool_refresh_minutes: int = 30
+    min_qualified_matches: int = 3
+    emergency_pause: bool = False
+    auto_publish_predictions: bool = False
+    scheduler_interval_minutes: int = 15
+    job_max_consecutive_failures: int = 3
+    football_data_provider: str = "api-football"
+    api_football_key: str = ""
+    sportmonks_api_key: str = ""
+    football_data_api_key: str = ""
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url.replace("postgresql://", "postgresql+asyncpg://")
+        return "sqlite+aiosqlite:///:memory:"
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def provider_keys(self) -> dict[str, str]:
+        return {
+            "api-football": self.api_football_key,
+            "sportmonks": self.sportmonks_api_key,
+            "football-data-org": self.football_data_api_key,
+        }
+
+
+settings = Settings()

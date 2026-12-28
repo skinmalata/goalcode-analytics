@@ -1,0 +1,76 @@
+services:
+  - type: web
+    name: goalcode-web
+    runtime: node
+    plan: free
+    rootDir: .
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start --workspace=apps/web
+    envVars:
+      - key: NODE_VERSION
+        value: 24.14.0
+      - key: NEXT_PUBLIC_API_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+
+  - type: web
+    name: goalcode-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./services/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: SPORTMONKS_API_KEY
+        sync: false
+      - key: FOOTBALL_DATA_API_KEY
+        sync: false
+      - key: DEFAULT_PROVIDER
+        value: api-football
+      - key: POOL_HORIZON_HOURS
+        value: "48"
+      - key: TARGET_ODDS_MIN
+        value: "3.0"
+      - key: TARGET_ODDS_MAX
+        value: "5.0"
+
+  - type: worker
+    name: goalcode-worker
+    runtime: docker
+    plan: free
+    dockerfilePath: ./workers/Dockerfile
+    dockerContext: .
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: SPORTMONKS_API_KEY
+        sync: false
+      - key: FOOTBALL_DATA_API_KEY
+        sync: false
+      - key: DEFAULT_PROVIDER
+        value: api-football
+      - key: POOL_HORIZON_HOURS
+        value: "48"
+      - key: SCHEDULER_INTERVAL_MINUTES
+        value: "15"

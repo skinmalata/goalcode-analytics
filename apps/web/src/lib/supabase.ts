@@ -1,0 +1,16 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "";
+
+export const supabaseConfigured = Boolean(url && anonKey);
+
+export const supabase: SupabaseClient | null = supabaseConfigured
+  ? createClient(url, anonKey, { auth: { persistSession: true, autoRefreshToken: true } })
+  : null;
+
+export async function getAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}

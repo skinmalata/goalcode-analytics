@@ -1,0 +1,24 @@
+{
+  "name": "goalcode-analytics",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GoalCode Analytics - evidence-gated football and basketball analytics platform",
+  "workspaces": [
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=apps/web",
+    "lint": "npm run lint --workspace=apps/web",
+    "typecheck": "npm run typecheck --workspace=apps/web",
+    "test": "npm run test --workspace=apps/web",
+    "api:test": "python -m pytest services/api/tests -q",
+    "engine:test": "python -m pytest packages/prediction_engine/tests -q",
+    "python:test": "python -m pytest services/api/tests packages/prediction_engine/tests workers/tests -q",
+    "test:integration": "python -m pytest tests/integration -q",
+    "test:e2e": "node tests/e2e/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
