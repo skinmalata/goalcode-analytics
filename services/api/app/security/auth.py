@@ -34,15 +34,24 @@ class AuthContext:
 
 
 def verify_jwt(token: str) -> dict[str, Any]:
-    """Verify a Supabase-issued JWT server-side."""
+    """Verify a Supabase-issued JWT server-side (legacy HS256 or JWKS RS256/ES256)."""
     options = {"verify_aud": False}
+    errors: list[Exception] = []
     if settings.supabase_jwt_secret:
-        return jwt.decode(token, settings.supabase_jwt_secret, algorithms=["HS256"], options=options)
+        try:
+            return jwt.decode(token, settings.supabase_jwt_secret, algorithms=["HS256"], options=options)
+        except Exception as exc:
+            errors.append(exc)
     if settings.supabase_url:
-        jwks_url = f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
-        jwk_client = jwt.PyJWKClient(jwks_url)
-        signing_key = jwk_client.get_signing_key_from_jwt(token)
-        return jwt.decode(token, signing_key.key, algorithms=["RS256", "ES256"], options=options)
+        try:
+            jwks_url = f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+            jwk_client = jwt.PyJWKClient(jwks_url)
+            signing_key = jwk_client.get_signing_key_from_jwt(token)
+            return jwt.decode(token, signing_key.key, algorithms=["RS256", "ES256"], options=options)
+        except Exception as exc:
+            errors.append(exc)
+    if errors:
+        raise UnauthorisedError("Invalid or expired token") from errors[-1]
     raise UnauthorisedError("Supabase JWT verification is not configured")
 
 
