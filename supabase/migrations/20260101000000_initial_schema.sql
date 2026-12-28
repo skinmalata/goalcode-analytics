@@ -8,19 +8,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION public.gc_current_role()
-RETURNS TEXT AS $$
-    SELECT COALESCE(
-        (SELECT r.role FROM public.user_roles r WHERE r.user_id = auth.uid()),
-        'anonymous'
-    );
-$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
-
-CREATE OR REPLACE FUNCTION public.gc_is_admin()
-RETURNS BOOLEAN AS $$
-    SELECT public.gc_current_role() IN ('admin', 'operator');
-$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
-
 CREATE TABLE public.data_providers (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name text NOT NULL UNIQUE,
@@ -421,6 +408,19 @@ CREATE TABLE public.user_roles (
     granted_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE OR REPLACE FUNCTION public.gc_current_role()
+RETURNS TEXT AS $$
+    SELECT COALESCE(
+        (SELECT r.role FROM public.user_roles r WHERE r.user_id = auth.uid()),
+        'anonymous'
+    );
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.gc_is_admin()
+RETURNS BOOLEAN AS $$
+    SELECT public.gc_current_role() IN ('admin', 'operator');
+$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
 CREATE TABLE public.subscriptions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
