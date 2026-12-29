@@ -38,7 +38,9 @@ services:
         value: production
       - key: PREDICTION_MIN_PROBABILITY
         value: "0.20"
-      - key: DEFAULT_PROVIDER
+      # The API reads FOOTBALL_DATA_PROVIDER; DEFAULT_PROVIDER is ignored.
+      # SportyBet is keyless and supplies the live fixtures used by the builder.
+      - key: FOOTBALL_DATA_PROVIDER
         value: sportybet
       - key: POOL_HORIZON_HOURS
         value: "48"
