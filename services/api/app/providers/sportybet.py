@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -46,8 +47,12 @@ BASKETBALL_OUTCOME_SIGN = {"4": "1", "5": "2", "1": "1", "3": "2"}
 INDEX_TTL_SECONDS = 20 * 60
 INDEX_MAX_AGE_SECONDS = 24 * 60 * 60
 DETAIL_TTL_SECONDS = 5 * 60
-LEAGUE_CONCURRENCY = 6
+LEAGUE_CONCURRENCY = 4
 MAX_LEAGUES = 120
+UPCOMING_PAGE_SIZE = 100
+MAX_UPCOMING_PAGES = 12
+UPCOMING_MARKET_IDS = "1,18,10,29,11,26,36,14"
+ALT_API_ORIGIN = "https://mobile.sportybet.com"
 
 
 def _slug(value: str) -> str:
@@ -371,6 +376,161 @@ def outcome_id_over(outcome_id: str) -> bool | None:
     return None
 
 
+def parse_upcoming_events(payload: dict[str, Any]) -> dict[str, Any]:
+    if str(payload.get("bizCode")) != "10000":
+        raise ValueError(f"Upcoming-events feed returned bizCode {payload.get('bizCode')}")
+    data = payload.get("data") or {}
+    events: list[dict[str, Any]] = []
+    leagues: list[dict[str, Any]] = []
+    seen_events: set[str] = set()
+    seen_leagues: set[str] = set()
+
+    for tournament in data.get("tournaments") or []:
+        tid = str(tournament.get("id") or "")
+        if not tid:
+            continue
+        for raw in tournament.get("events") or []:
+            event_id = raw.get("eventId")
+            home = raw.get("homeTeamName")
+            away = raw.get("awayTeamName")
+            if not (event_id and home and away):
+                continue
+            event_id = str(event_id)
+            if event_id in seen_events:
+                continue
+            sport_id = ((raw.get("sport") or {}).get("id")) or "sr:sport:1"
+            sport = "basketball" if sport_id == "sr:sport:2" else "football"
+            if sport != "football":
+                continue
+            seen_events.add(event_id)
+
+            category = (raw.get("sport") or {}).get("category") or {}
+            country = category.get("name") or tournament.get("categoryName") or "International"
+            competition = tournament.get("name") or (category.get("tournament") or {}).get("name") or tid
+            league = f"{country} - {competition}" if country != "International" else str(competition)
+            start_ms = raw.get("estimateStartTime")
+            try:
+                start_utc = datetime.fromtimestamp(float(start_ms) / 1000, timezone.utc)
+                local = start_utc + timedelta(hours=1)
+                date_str = local.date().isoformat()
+                time_str = local.strftime("%H:%M")
+                kickoff_at = start_utc.isoformat()
+            except (TypeError, ValueError, OverflowError, OSError):
+                date_str = datetime.now(timezone.utc).date().isoformat()
+                time_str = None
+                kickoff_at = _kickoff_iso(date_str, time_str)
+
+            odds: dict[str, float] = {}
+            outcomes: list[dict[str, Any]] = []
+            totals: dict[str, dict[str, dict[str, Any]]] = {}
+            markets: dict[str, Any] = {
+                "over_under": {},
+                "corners": {},
+                "corners_1x2": {},
+                "team_corners": {"home": {}, "away": {}},
+                "bookings": {},
+                "moneyline": {},
+                "double_chance": {},
+                "btts": {},
+                "highest_scoring_half": {},
+                "draw_no_bet": {},
+            }
+            for market in raw.get("markets") or []:
+                if market.get("banned") or market.get("status") not in (None, 0):
+                    continue
+                market_id = str(market.get("id") or "")
+                specifier = market.get("specifier") or None
+                desc = str(market.get("desc") or market.get("name") or "").strip().lower()
+                if not market_id:
+                    continue
+                for outcome in market.get("outcomes") or []:
+                    if outcome.get("isActive") == 0 or outcome.get("banned"):
+                        continue
+                    try:
+                        price = float(outcome.get("odds"))
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 1:
+                        continue
+                    outcome_id = str(outcome.get("id") or "")
+                    if not outcome_id:
+                        continue
+                    o_desc = str(outcome.get("desc") or "").strip()
+                    row = {
+                        "market_id": market_id,
+                        "outcome_id": outcome_id,
+                        "specifier": specifier,
+                        "odds": price,
+                    }
+                    if not specifier:
+                        outcomes.append({"market_id": market_id, "outcome_id": outcome_id, "odds": price})
+                        if market_id == "1":
+                            sign = FOOTBALL_OUTCOME_SIGN.get(outcome_id)
+                            if sign:
+                                odds[sign] = price
+                        elif market_id == "10":
+                            sign = _double_chance_sign(o_desc)
+                            if sign:
+                                markets["double_chance"][sign] = row
+                        elif market_id == "29" and o_desc.lower() in ("yes", "no"):
+                            markets["btts"][o_desc.lower()] = row
+                        elif market_id == "11" and o_desc.lower() in ("home", "away"):
+                            markets["draw_no_bet"]["1" if o_desc.lower() == "home" else "2"] = row
+                        continue
+
+                    line = specifier.split("=", 1)[1] if specifier.startswith("total=") else None
+                    if not line:
+                        continue
+                    is_over = outcome_id_over(outcome_id)
+                    if is_over is None:
+                        continue
+                    key = "over" if is_over else "under"
+                    total_row = {**row, "specifier": f"total={line}"}
+                    if market_id == "18":
+                        totals.setdefault(line, {})[key] = total_row
+                        markets["over_under"].setdefault(f"total={line}", {})[key] = total_row
+                    elif market_id == "225" and "corner" in desc:
+                        markets["corners"].setdefault(f"total={line}", {})[key] = total_row
+                    elif desc.startswith("bookings"):
+                        markets["bookings"].setdefault(f"total={line}", {})[key] = total_row
+
+            events.append({
+                "event_id": event_id,
+                "home": home,
+                "away": away,
+                "time": time_str,
+                "date": date_str,
+                "kickoff_at": kickoff_at,
+                "league": league,
+                "country": country,
+                "competition": str(competition),
+                "sport": sport,
+                "odds": odds,
+                "outcomes": outcomes,
+                "totals": totals,
+                "markets": markets,
+                "tid": tid,
+            })
+
+        if tid not in seen_leagues:
+            seen_leagues.add(tid)
+            country = str(tournament.get("categoryName") or "International")
+            competition = str(tournament.get("name") or tid)
+            leagues.append({
+                "tid": tid,
+                "name": f"{country} - {competition}" if country != "International" else competition,
+                "country": country,
+                "competition": competition,
+                "sport": "football",
+            })
+
+    return {
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "leagues": leagues,
+        "events": events,
+    }
+
+
 class SportyBetScheduleStore:
     """Optional Supabase Storage snapshot so Render restarts reuse the last good index."""
 
@@ -460,21 +620,21 @@ class SportyBetProvider(FootballProvider):
     ) -> None:
         self.region = (region or settings.sportybet_region).lower()
         origin = (base_url or settings.sportybet_api_base_url).rstrip("/")
+        self._transport = transport
+        self._headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Current-Country": self.region.upper(),
+            "Origin": origin,
+            "Referer": f"{origin}/{self.region}/sport/soccer",
+        }
         self.http = ResilientHttpClient(
             origin,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                ),
-                "Accept": "application/json, text/javascript, */*; q=0.01",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Current-Country": self.region.upper(),
-                "Origin": origin,
-                "Referer": f"{origin}/{self.region}/sport/soccer",
-            },
-            # The resolver runs six league workers like WinFullTime. Keep the
-            # shared throttle high enough that it does not serialize the feed.
+            headers=self._headers,
             requests_per_minute=1200,
             timeout=20.0,
             transport=transport,
@@ -576,10 +736,82 @@ class SportyBetProvider(FootballProvider):
         self._detail_cache[key] = (now, combined)
         return combined
 
-    async def _build_index(self) -> dict[str, Any]:
+    async def _fetch_upcoming_events(self, client: ResilientHttpClient) -> dict[str, Any]:
+        path = f"/api/{self.region}/factsCenter/pcUpcomingEvents"
+        params = {
+            "sportId": "sr:sport:1",
+            "marketId": UPCOMING_MARKET_IDS,
+            "pageSize": UPCOMING_PAGE_SIZE,
+            "pageNum": 1,
+            "todayGames": "false",
+            "timeline": 720,
+            "_t": int(time.time() * 1000),
+        }
+        first = await client.request_json(path, params=params)
+        if str(first.get("bizCode")) != "10000":
+            raise ProviderError(f"Upcoming-events feed rejected request: {first.get('message') or first.get('innerMsg')}")
+        data = first.get("data") or {}
+        total = int(data.get("totalNum") or 0)
+        max_pages = min(MAX_UPCOMING_PAGES, max(1, (total + UPCOMING_PAGE_SIZE - 1) // UPCOMING_PAGE_SIZE))
+        tournaments = list(data.get("tournaments") or [])
+        if max_pages > 1:
+            semaphore = asyncio.Semaphore(3)
+
+            async def fetch_page(page: int) -> dict[str, Any]:
+                async with semaphore:
+                    return await client.request_json(
+                        path,
+                        params={**params, "pageNum": page, "_t": int(time.time() * 1000)},
+                    )
+
+            rest = await asyncio.gather(
+                *(fetch_page(page) for page in range(2, max_pages + 1)),
+                return_exceptions=True,
+            )
+            for item in rest:
+                if isinstance(item, Exception):
+                    logger.debug("sportybet_upcoming_events_page_failed", error=str(item))
+                    continue
+                if str(item.get("bizCode")) == "10000":
+                    tournaments.extend((item.get("data") or {}).get("tournaments") or [])
+        return {"bizCode": 10000, "data": {"totalNum": total, "tournaments": tournaments}}
+
+    async def _build_index_from_json(self) -> dict[str, Any]:
+        origins = [self.http.base_url]
+        if ALT_API_ORIGIN not in origins:
+            origins.append(ALT_API_ORIGIN)
+        last_error: Exception | None = None
+        for origin in origins:
+            client = (
+                self.http
+                if origin == self.http.base_url
+                else ResilientHttpClient(
+                    origin,
+                    headers=self._headers,
+                    requests_per_minute=180,
+                    timeout=20.0,
+                    transport=self._transport,
+                )
+            )
+            try:
+                payload = await self._fetch_upcoming_events(client)
+                index = parse_upcoming_events(payload)
+                if index.get("events"):
+                    return index
+                last_error = ProviderError("Upcoming-events feed returned no events")
+            except Exception as exc:
+                last_error = exc
+                logger.warning("sportybet_json_index_failed", origin=origin, error=str(exc))
+            finally:
+                if client is not self.http:
+                    await client.close()
+        raise last_error or ProviderError("Upcoming-events feed unavailable")
+
+    async def _build_index_from_html(self) -> dict[str, Any]:
         events: list[dict[str, Any]] = []
         leagues: list[dict[str, Any]] = []
         semaphore = asyncio.Semaphore(LEAGUE_CONCURRENCY)
+        league_failures = 0
 
         async def fetch_text(path: str) -> str:
             async with semaphore:
@@ -598,11 +830,13 @@ class SportyBetProvider(FootballProvider):
             leagues.extend(sport_leagues)
 
             async def load_league(league: dict[str, Any]) -> list[dict[str, Any]]:
+                nonlocal league_failures
                 tid = league["tid"]
                 try:
                     html = await fetch_text(paths["events_main"].format(region=self.region) + tid)
                     parsed = parse_event_index(html, sport)
                 except Exception as exc:
+                    league_failures += 1
                     logger.debug("sportybet_events_failed", tid=tid, error=str(exc))
                     return []
                 try:
@@ -618,12 +852,35 @@ class SportyBetProvider(FootballProvider):
             results = await asyncio.gather(*(load_league(item) for item in sport_leagues))
             for batch in results:
                 events.extend(batch)
-        index = {
+        return {
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "leagues": leagues,
             "events": events,
+            "league_failures": league_failures,
         }
-        logger.info("sportybet_index_built", leagues=len(leagues), events=len(events))
+
+    async def _build_index(self) -> dict[str, Any]:
+        try:
+            index = await self._build_index_from_json()
+            if index.get("events"):
+                logger.info(
+                    "sportybet_index_built",
+                    source="json",
+                    leagues=len(index["leagues"]),
+                    events=len(index["events"]),
+                )
+                return index
+            logger.warning("sportybet_json_index_empty")
+        except Exception as exc:
+            logger.warning("sportybet_json_index_failed", error=str(exc))
+        index = await self._build_index_from_html()
+        logger.info(
+            "sportybet_index_built",
+            source="html",
+            leagues=len(index["leagues"]),
+            events=len(index["events"]),
+            league_failures=index.get("league_failures", 0),
+        )
         return index
 
     def _competitions(self, index: dict[str, Any]) -> list[dict[str, Any]]:

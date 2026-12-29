@@ -9,6 +9,7 @@ from app.providers.sportybet import (
     parse_event_index,
     parse_league_list,
     parse_totals_markets,
+    parse_upcoming_events,
 )
 from app.services.booking_codes_service import map_market_to_selection
 
@@ -45,6 +46,67 @@ TOTALS_HTML = """
 </div>
 """
 
+UPCOMING_JSON = {
+    "bizCode": 10000,
+    "message": "0#0",
+    "data": {
+        "totalNum": 1,
+        "tournaments": [{
+            "id": "sr:tournament:17",
+            "name": "Premier League",
+            "events": [{
+                "eventId": "sr:match:72221546",
+                "homeTeamName": "Hull City",
+                "awayTeamName": "Leeds United",
+                "estimateStartTime": 1798572600000,
+                "sport": {
+                    "id": "sr:sport:1",
+                    "name": "Football",
+                    "category": {"id": "sr:category:1", "name": "England"},
+                },
+                "markets": [
+                    {
+                        "id": "1",
+                        "desc": "1X2",
+                        "status": 0,
+                        "outcomes": [
+                            {"id": "1", "desc": "Home", "odds": "4.64"},
+                            {"id": "2", "desc": "Draw", "odds": "3.70"},
+                            {"id": "3", "desc": "Away", "odds": "1.87"},
+                        ],
+                    },
+                    {
+                        "id": "18",
+                        "specifier": "total=2.5",
+                        "desc": "Over/Under",
+                        "status": 0,
+                        "outcomes": [
+                            {"id": "12", "desc": "Over", "odds": "2.10"},
+                            {"id": "13", "desc": "Under", "odds": "1.79"},
+                        ],
+                    },
+                    {
+                        "id": "10",
+                        "desc": "Double Chance",
+                        "status": 0,
+                        "outcomes": [
+                            {"id": "9", "desc": "1X", "odds": "2.38"},
+                        ],
+                    },
+                    {
+                        "id": "29",
+                        "desc": "GG/NG",
+                        "status": 0,
+                        "outcomes": [
+                            {"id": "105", "desc": "Yes", "odds": "1.80"},
+                        ],
+                    },
+                ],
+            }],
+        }],
+    },
+}
+
 
 class _EmptyStore:
     async def load(self):
@@ -54,19 +116,22 @@ class _EmptyStore:
         pass
 
 
-def _provider() -> SportyBetProvider:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["current-country"] == "NG"
-        url = request.url
-        if "condition/league" in url.path:
-            if url.params.get("sportId") != "sr:sport:1":
-                return httpx.Response(200, text="<ul class='m-filter-league'></ul>")
-            return httpx.Response(200, text=LEAGUE_HTML)
-        if url.params.get("marketId") == "18":
-            return httpx.Response(200, text=TOTALS_HTML)
-        return httpx.Response(200, text=EVENT_HTML)
+def _html_handler(request: httpx.Request) -> httpx.Response:
+    assert request.headers["current-country"] == "NG"
+    url = request.url
+    if "pcUpcomingEvents" in url.path:
+        return httpx.Response(404)
+    if "condition/league" in url.path:
+        if url.params.get("sportId") != "sr:sport:1":
+            return httpx.Response(200, text="<ul class='m-filter-league'></ul>")
+        return httpx.Response(200, text=LEAGUE_HTML)
+    if url.params.get("marketId") == "18":
+        return httpx.Response(200, text=TOTALS_HTML)
+    return httpx.Response(200, text=EVENT_HTML)
 
-    return SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=_EmptyStore())
+
+def _provider() -> SportyBetProvider:
+    return SportyBetProvider(transport=httpx.MockTransport(_html_handler), snapshot_store=_EmptyStore())
 
 
 def test_parsers_extract_leagues_events_and_totals():
@@ -177,4 +242,56 @@ async def test_provider_rejects_empty_schedule_and_does_not_persist_it():
     with pytest.raises(ProviderError, match="no scheduled events"):
         await provider.get_event_index(force=True)
     assert store.saved is False
+    await provider.close()
+
+
+def test_parse_upcoming_events_maps_markets_to_sportybuilder_schema():
+    index = parse_upcoming_events(UPCOMING_JSON)
+    assert len(index["leagues"]) == 1
+    assert len(index["events"]) == 1
+    event = index["events"][0]
+    assert event["event_id"] == "sr:match:72221546"
+    assert event["date"] == "2026-12-29"
+    assert event["time"] == "20:30"
+    assert event["kickoff_at"].startswith("2026-12-29T19:30")
+    assert event["odds"] == {"1": 4.64, "X": 3.7, "2": 1.87}
+    assert map_market_to_selection("1X2_HOME", "HOME", event) == {
+        "eventId": "sr:match:72221546", "marketId": "1", "specifier": None, "outcomeId": "1"
+    }
+    assert map_market_to_selection("OVER_2.5", "OVER", event) == {
+        "eventId": "sr:match:72221546", "marketId": "18", "specifier": "total=2.5", "outcomeId": "12"
+    }
+    assert map_market_to_selection("DOUBLE_CHANCE_HOME_DRAW", "HOME_DRAW", event) == {
+        "eventId": "sr:match:72221546", "marketId": "10", "specifier": None, "outcomeId": "9"
+    }
+    assert map_market_to_selection("BTTS_YES", "YES", event) == {
+        "eventId": "sr:match:72221546", "marketId": "29", "specifier": None, "outcomeId": "105"
+    }
+
+
+@pytest.mark.asyncio
+async def test_provider_uses_upcoming_events_json_as_primary():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "pcUpcomingEvents" in request.url.path:
+            return httpx.Response(200, json=UPCOMING_JSON)
+        raise AssertionError("JSON schedule should avoid HTML league scraping")
+
+    provider = SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=_EmptyStore())
+    index = await provider.get_event_index(force=True)
+    assert len(index["events"]) == 1
+    assert index["events"][0]["event_id"] == "sr:match:72221546"
+    await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_falls_back_to_html_when_json_fails():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "pcUpcomingEvents" in request.url.path:
+            return httpx.Response(403)
+        return _html_handler(request)
+
+    provider = SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=_EmptyStore())
+    index = await provider.get_event_index(force=True)
+    assert len(index["events"]) == 1
+    assert index["events"][0]["event_id"] == "sr:match:72221546"
     await provider.close()
