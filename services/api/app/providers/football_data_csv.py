@@ -81,10 +81,20 @@ class FootballDataCsvProvider(FootballProvider):
                     text = await self.http.request_text(f"/mmz4281/{season}/{league}.csv")
                 except Exception:
                     continue
-                reader = csv.DictReader(io.StringIO(text))
+                reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
                 for raw in reader:
                     if raw.get("HomeTeam") and raw.get("AwayTeam") and raw.get("Date"):
                         rows.append((season, league, raw))
+        if settings.history_csv_include_upcoming:
+            try:
+                text = await self.http.request_text("/fixtures.csv")
+                reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+                for raw in reader:
+                    league = (raw.get("Div") or "").strip()
+                    if league and raw.get("HomeTeam") and raw.get("AwayTeam") and raw.get("Date"):
+                        rows.append(("upcoming", league, raw))
+            except Exception:
+                pass
         self._rows = rows
         return rows
 
@@ -111,14 +121,17 @@ class FootballDataCsvProvider(FootballProvider):
         away = raw["AwayTeam"]
         home_score = self._int(raw, "FTHG")
         away_score = self._int(raw, "FTAG")
+        has_score = home_score is not None and away_score is not None
+        status = "finished" if has_score else "scheduled"
+        season_id = season if season != "upcoming" else f"upcoming-{self._kickoff(raw)[:4]}"
         return ProviderFixture(
-            external_id=f"fd:{league}:{season}:{_slug(home)}:{_slug(away)}:{raw['Date']}",
+            external_id=f"fd:{league}:{season_id}:{_slug(home)}:{_slug(away)}:{raw['Date']}",
             competition_external_id=f"fd:{league}",
-            season_external_id=f"fd:{league}:{season}",
+            season_external_id=f"fd:{league}:{season_id}",
             home_team_external_id=self._team_id(home),
             away_team_external_id=self._team_id(away),
             kickoff_at=self._kickoff(raw),
-            status="finished" if home_score is not None and away_score is not None else "scheduled",
+            status=status,
             home_score=home_score,
             away_score=away_score,
             half_time_home_score=self._int(raw, "HTHG"),

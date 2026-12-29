@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_session
+from app.core.database import SessionLocal, get_session
 from app.core.errors import ConflictError, NotFoundError
 from app.models.admin import AuditLog, AutomationJob, AutomationJobRun, SystemAlert, SystemSetting
 from app.models.football import DataProvider, Fixture, ProviderSyncLog
@@ -167,9 +167,23 @@ async def trigger_predictions(request: Request, auth: AuthContext = Depends(requ
     return {"run_id": str(run.id), "created": run.predictions_created, "rejected": run.predictions_rejected}
 
 
+async def _background_ingestion(provider_slug: str | None, actor_id: str | None) -> None:
+    async with SessionLocal() as session:
+        provider = create_provider(provider_slug) if provider_slug else get_default_provider()
+        try:
+            log = await run_ingestion(session, provider)
+            session.add(AuditLog(actor_id=actor_id, action="ingestion.run.background", resource_type="provider_sync_log",
+                                 resource_id=str(log.id), details={"provider": provider.slug, "status": log.status, "processed": log.records_processed}))
+            await session.commit()
+        except Exception as exc:
+            session.add(SystemAlert(severity="warning", source="admin", message=f"Background ingestion failed ({provider.slug}): {str(exc)[:400]}"))
+            await session.commit()
+
+
 @router.post("/ingestion/run")
 async def trigger_ingestion(
     request: Request,
+    background: BackgroundTasks,
     provider_slug: str | None = None,
     auth: AuthContext = Depends(require_admin),
     session: AsyncSession = Depends(get_session),
@@ -177,10 +191,10 @@ async def trigger_ingestion(
     if await _paused(session):
         raise ConflictError("System is paused")
     provider = create_provider(provider_slug) if provider_slug else get_default_provider()
-    log = await run_ingestion(session, provider)
-    await record_audit(session, auth=auth, action="ingestion.run", resource_type="provider_sync_log",
-                       resource_id=str(log.id), details={"processed": log.records_processed}, request=request)
-    return {"provider": provider.name, "status": log.status, "records_processed": log.records_processed}
+    background.add_task(_background_ingestion, provider.slug, str(auth.user_id) if auth.user_id else None)
+    await record_audit(session, auth=auth, action="ingestion.run.requested", resource_type="data_provider",
+                       resource_id=provider.slug, details={"provider": provider.slug}, request=request)
+    return {"provider": provider.name, "status": "started", "records_processed": 0}
 
 
 @router.post("/results/grade")
