@@ -32,6 +32,7 @@ export default function HomePage() {
   const [maxLegs, setMaxLegs] = useState("6");
   const [result, setResult] = useState<GeneratedCode | null>(null);
   const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -39,18 +40,30 @@ export default function HomePage() {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setStatus("");
     setResult(null);
     setCopied(false);
     try {
-      const response = await fetch(`${apiBase}/api/v1/sporty-builder/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_odds: Number(targetOdds), max_legs: Number(maxLegs) }),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.detail || payload.message || payload.error?.message || `Could not generate a code (${response.status})`);
-      setResult(payload as GeneratedCode);
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const response = await fetch(`${apiBase}/api/v1/sporty-builder/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_odds: Number(targetOdds), max_legs: Number(maxLegs) }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (response.status === 202) {
+          setStatus(payload.detail || "Refreshing the evidence pool. Retrying shortly…");
+          await new Promise((resolve) => setTimeout(resolve, 10_000));
+          continue;
+        }
+        if (!response.ok) throw new Error(payload.detail || payload.message || payload.error?.message || `Could not generate a code (${response.status})`);
+        setResult(payload as GeneratedCode);
+        setStatus("");
+        return;
+      }
+      throw new Error("The pool is still refreshing. Try Generate again shortly.");
     } catch (cause) {
+      setStatus("");
       setError(cause instanceof Error ? cause.message : "The builder could not reach the API. Try again shortly.");
     } finally {
       setBusy(false);
@@ -93,6 +106,7 @@ export default function HomePage() {
       </section>
 
       {error && <div className="message error" role="alert">{error}</div>}
+      {status && <div className="message status" role="status">{status}</div>}
 
       {result && <section className="result-card" aria-live="polite">
         <div className="result-heading"><div><p className="eyebrow">YOUR CODE IS READY</p><h2>SportyBet booking code</h2></div><span className="ready"><Check size={15} /> Ready</span></div>

@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 
@@ -103,7 +105,7 @@ def test_public_builder_mode_has_no_management_routes():
 
 
 @pytest.mark.asyncio
-async def test_builder_refreshes_empty_pool_once_without_management_endpoint(client, monkeypatch):
+async def test_builder_refreshes_empty_pool_in_background_without_management_endpoint(client, monkeypatch):
     from app.api.v1 import builder
 
     calls = {"generate": 0, "refresh": 0}
@@ -120,6 +122,9 @@ async def test_builder_refreshes_empty_pool_once_without_management_endpoint(cli
 
     monkeypatch.setattr(builder, "create_code_from_pool", fake_generate)
     monkeypatch.setattr(builder, "run_strategy", fake_refresh)
+    first = await client[0].post("/api/v1/sporty-builder/generate", json={"target_odds": 5, "max_legs": 4})
+    assert first.status_code == 202
+    await asyncio.sleep(0)
     response = await client[0].post("/api/v1/sporty-builder/generate", json={"target_odds": 5, "max_legs": 4})
 
     assert response.status_code == 200

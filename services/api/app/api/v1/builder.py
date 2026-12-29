@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session
+from app.core.database import SessionLocal, get_session
 from app.core.rate_limit import limiter
 from app.services.booking_codes_service import create_code_from_pool
 from app.services.strategy_service import run_strategy
 
 router = APIRouter(prefix="/sporty-builder", tags=["sporty-builder"])
+_pool_refresh_task: asyncio.Task | None = None
 
 
 class GenerateSportyCodeRequest(BaseModel):
@@ -18,26 +22,54 @@ class GenerateSportyCodeRequest(BaseModel):
 
 
 @router.post("/generate")
-@limiter.limit("5/minute")
+@limiter.limit("15/minute")
 async def generate_sporty_code(
     request: Request,
     payload: GenerateSportyCodeRequest,
     session: AsyncSession = Depends(get_session),
 ):
     """Create a SportyBet share code using only the current qualified 48h pool."""
+    global _pool_refresh_task
     try:
         provider = getattr(request.app.state, "sportybet_provider", None)
         kwargs = {"target_odds": payload.target_odds, "max_legs": payload.max_legs}
         if provider is not None:
             kwargs["provider"] = provider
         try:
-            return await create_code_from_pool(session, **kwargs)
+            result = await create_code_from_pool(session, **kwargs)
+            if _pool_refresh_task is not None and _pool_refresh_task.done():
+                _pool_refresh_task = None
+            return result
         except ValueError as exc:
             if "No evidence-qualified selections are available" not in str(exc):
                 raise
-            # A first-time user should not need an admin refresh endpoint. The
-            # builder warms its own evidence-gated pool once, then retries.
-            await run_strategy(session, refresh=True)
+            # A first-time user should not need an admin refresh endpoint.
+            # Refresh in the background so the request stays within the web
+            # host's timeout; the builder retries on the next poll.
+            if _pool_refresh_task is None:
+                _pool_refresh_task = asyncio.create_task(_refresh_empty_pool())
+            if not _pool_refresh_task.done():
+                return JSONResponse(
+                    status_code=202,
+                    content={"status": "refreshing", "detail": "Refreshing the evidence pool. The builder will retry shortly."},
+                    headers={"Retry-After": "10"},
+                )
+            try:
+                refresh_result = _pool_refresh_task.result()
+            except Exception as refresh_error:
+                _pool_refresh_task = None
+                raise HTTPException(
+                    status_code=503,
+                    detail="Pool refresh failed. Please retry shortly.",
+                ) from refresh_error
+            _pool_refresh_task = None
+            if not refresh_result.picks:
+                raise ValueError("The pool refreshed, but no selections passed the H2H or recent-form evidence rules")
             return await create_code_from_pool(session, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+async def _refresh_empty_pool():
+    async with SessionLocal() as refresh_session:
+        return await run_strategy(refresh_session, refresh=True)
