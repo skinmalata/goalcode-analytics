@@ -32,17 +32,20 @@ LITE_PATHS = {
         "league_list": "/{region}/lite/condition/league?timeId=1&sportId=sr:sport:1",
         "events_main": "/{region}/lite/events?sportId=sr:sport:1&timeId=1&marketId=1&tournamentId=",
         "events_ou": "/{region}/lite/events?sportId=sr:sport:1&timeId=1&marketId=18&tournamentId=",
+        "detail": "/{region}/lite/preMatch/detail?sportId=sr:sport:1&productId=3&marketGroupsName={group}&eventId=",
     },
     "basketball": {
         "league_list": "/{region}/lite/condition/league?timeId=1&sportId=sr:sport:2",
         "events_main": "/{region}/lite/events?sportId=sr:sport:2&timeId=1&tournamentId=",
         "events_ou": "/{region}/lite/events?sportId=sr:sport:2&timeId=1&marketId=18&tournamentId=",
+        "detail": "/{region}/lite/preMatch/detail?sportId=sr:sport:2&productId=3&marketGroupsName={group}&eventId=",
     },
 }
 FOOTBALL_OUTCOME_SIGN = {"1": "1", "2": "X", "3": "2"}
 BASKETBALL_OUTCOME_SIGN = {"4": "1", "5": "2", "1": "1", "3": "2"}
 INDEX_TTL_SECONDS = 20 * 60
 INDEX_MAX_AGE_SECONDS = 24 * 60 * 60
+DETAIL_TTL_SECONDS = 5 * 60
 LEAGUE_CONCURRENCY = 6
 MAX_LEAGUES = 120
 
@@ -222,6 +225,152 @@ def parse_totals_markets(html: str) -> dict[str, dict[str, dict[str, dict[str, A
     return totals
 
 
+def _double_chance_sign(desc: str) -> str | None:
+    text = re.sub(r"[^a-z0-9]", "", (desc or "").lower())
+    if text in ("homeordraw", "1x"):
+        return "1X"
+    if text in ("homeoraway", "12"):
+        return "12"
+    if text in ("draworaway", "x2"):
+        return "X2"
+    return None
+
+
+def _outcome_row(outcome: Any, *, outcome_id: str | None = None, specifier: str | None = None) -> dict[str, Any] | None:
+    href = outcome.get("href", "")
+    m_market = re.search(r"marketId=(\d+)", href)
+    m_out = re.search(r"outcomeId=(\d+)", href)
+    if not (m_market and (m_out or outcome_id)):
+        return None
+    m_odds = re.search(r"odds=([0-9.]+)", href)
+    price = None
+    if m_odds:
+        try:
+            price = float(m_odds.group(1))
+        except ValueError:
+            price = None
+    return {
+        "market_id": m_market.group(1),
+        "outcome_id": outcome_id or m_out.group(1),
+        "specifier": specifier,
+        "odds": price,
+    }
+
+
+def parse_event_markets(html: str, sport: str = "football") -> dict[str, Any]:
+    soup = BeautifulSoup(html, "html.parser")
+    markets: dict[str, Any] = {
+        "over_under": {},
+        "corners": {},
+        "corners_1x2": {},
+        "team_corners": {"home": {}, "away": {}},
+        "bookings": {},
+        "moneyline": {},
+        "double_chance": {},
+        "btts": {},
+        "highest_scoring_half": {},
+        "draw_no_bet": {},
+    }
+    for node in soup.select(".m-market-item"):
+        title = " ".join(node.select_one(".m-market-item-title").get_text(" ", strip=True).split()).lower() if node.select_one(".m-market-item-title") else ""
+        if not title or "1st half" in title or "first half" in title:
+            continue
+        if sport == "basketball" and title.startswith("winner"):
+            for outcome in node.select("a.m-outcome"):
+                row = _outcome_row(outcome)
+                if not row or not row["odds"]:
+                    continue
+                side = "home" if row["outcome_id"] == "4" else "away" if row["outcome_id"] == "5" else None
+                if side:
+                    markets["moneyline"]["market_id"] = row["market_id"]
+                    markets["moneyline"][side] = row
+            continue
+        if title == "double chance":
+            for outcome in node.select("a.m-outcome"):
+                row = _outcome_row(outcome)
+                desc = " ".join(outcome.select_one(".m-desc").get_text(" ", strip=True).split()) if outcome.select_one(".m-desc") else ""
+                sign = _double_chance_sign(desc)
+                if row and sign:
+                    markets["double_chance"][sign] = row
+            continue
+        if title == "gg/ng":
+            for outcome in node.select("a.m-outcome"):
+                row = _outcome_row(outcome)
+                desc = " ".join(outcome.select_one(".m-desc").get_text(" ", strip=True).split()).lower() if outcome.select_one(".m-desc") else ""
+                if row and desc in ("yes", "no"):
+                    markets["btts"][desc] = row
+            continue
+        if title == "draw no bet":
+            for outcome in node.select("a.m-outcome"):
+                row = _outcome_row(outcome)
+                desc = " ".join(outcome.select_one(".m-desc").get_text(" ", strip=True).split()).lower() if outcome.select_one(".m-desc") else ""
+                if row and desc in ("home", "1"):
+                    markets["draw_no_bet"]["1"] = row
+                elif row and desc in ("away", "2"):
+                    markets["draw_no_bet"]["2"] = row
+            continue
+        if title == "highest scoring half":
+            for outcome in node.select("a.m-outcome"):
+                row = _outcome_row(outcome)
+                desc = " ".join(outcome.select_one(".m-desc").get_text(" ", strip=True).split()).lower() if outcome.select_one(".m-desc") else ""
+                if not row:
+                    continue
+                key = "1H" if "1st" in desc else "2H" if "2nd" in desc else "equal" if ("equal" in desc or "draw" in desc) else None
+                if key:
+                    markets["highest_scoring_half"][key] = row
+            continue
+
+        team_side = "home" if "home team total corners" in title else "away" if "away team total corners" in title else None
+        corners_1x2 = "corner" in title and "1x2" in title
+        booking_total = title.startswith("bookings") and ("over/under" in title or "over under" in title) and "point" not in title
+        corner_total = title.startswith("corner") and ("over/under" in title or "over under" in title) and "team" not in title and "point" not in title
+        standard_total = title.startswith("over/under") or title.startswith("over under")
+        if not (team_side or corners_1x2 or booking_total or corner_total or standard_total):
+            continue
+        for outcome in node.select("a.m-outcome"):
+            href = outcome.get("href", "")
+            m_spec = re.search(r"specifier=total%3D([0-9.]+)", href)
+            if not m_spec:
+                continue
+            specifier = f"total={m_spec.group(1)}"
+            if corners_1x2:
+                row = _outcome_row(outcome)
+                code = {"1": "1", "2": "X", "3": "2"}.get(row["outcome_id"]) if row else None
+                if row and code:
+                    markets["corners_1x2"][code] = row
+                continue
+            m_out = re.search(r"outcomeId=(\d+)", href)
+            if not m_out:
+                continue
+            is_over = outcome_id_over(m_out.group(1))
+            if is_over is None:
+                continue
+            row = _outcome_row(outcome, outcome_id=m_out.group(1), specifier=specifier)
+            if not row:
+                continue
+            key = "over" if is_over else "under"
+            if team_side:
+                target = markets["team_corners"][team_side].setdefault(specifier, {})
+            elif booking_total:
+                target = markets["bookings"].setdefault(specifier, {})
+            elif corner_total:
+                target = markets["corners"].setdefault(specifier, {})
+            else:
+                target = markets["over_under"].setdefault(specifier, {})
+            existing = target.get(key)
+            if not existing or (existing["market_id"] != "18" and row["market_id"] == "18"):
+                target[key] = row
+    return markets
+
+
+def outcome_id_over(outcome_id: str) -> bool | None:
+    if outcome_id in ("12", "30"):
+        return True
+    if outcome_id in ("13", "31"):
+        return False
+    return None
+
+
 class SportyBetScheduleStore:
     """Optional Supabase Storage snapshot so Render restarts reuse the last good index."""
 
@@ -333,6 +482,7 @@ class SportyBetProvider(FootballProvider):
         self.snapshot_store = snapshot_store
         self._index: dict[str, Any] | None = None
         self._index_at = 0.0
+        self._detail_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._build_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[dict[str, Any]] | None = None
 
@@ -396,6 +546,35 @@ class SportyBetProvider(FootballProvider):
             self._refresh_task.cancel()
             await asyncio.gather(self._refresh_task, return_exceptions=True)
         await self.http.close()
+
+    async def get_event_markets(
+        self,
+        event_id: str,
+        sport: str = "football",
+        groups: tuple[str, ...] = ("Main",),
+    ) -> dict[str, Any]:
+        key = f"{event_id}::{sport}::{','.join(groups)}"
+        now = asyncio.get_event_loop().time()
+        cached = self._detail_cache.get(key)
+        if cached and now - cached[0] < DETAIL_TTL_SECONDS:
+            return cached[1]
+        paths = LITE_PATHS.get(sport, LITE_PATHS["football"])
+        template = paths["detail"].format(region=self.region, group="{group}")
+        combined: dict[str, Any] = parse_event_markets("", sport)
+        for group in groups:
+            try:
+                html = await self.http.request_text(template.format(group=group) + event_id)
+            except Exception as exc:
+                logger.debug("sportybet_event_detail_failed", event_id=event_id, group=group, error=str(exc))
+                continue
+            parsed = parse_event_markets(html, sport)
+            for name in combined:
+                if isinstance(combined[name], dict):
+                    combined[name].update(parsed[name])
+        if len(self._detail_cache) > 400:
+            self._detail_cache.clear()
+        self._detail_cache[key] = (now, combined)
+        return combined
 
     async def _build_index(self) -> dict[str, Any]:
         events: list[dict[str, Any]] = []
