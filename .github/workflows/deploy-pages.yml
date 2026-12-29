@@ -26,20 +26,17 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Install dependencies
         run: npm ci
-      - name: Build static frontend
+      - name: Build static SportyBet builder
         env:
           NEXT_EXPORT: "1"
-          NEXT_PUBLIC_BASE_PATH: ${{ vars.NEXT_PUBLIC_BASE_PATH }}
-          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+          NEXT_PUBLIC_BASE_PATH: /goalcode-analytics
           NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-        run: npm run build
+        run: npm run builder:build
       - name: Disable Jekyll processing
-        run: touch apps/web/out/.nojekyll
+        run: touch apps/sporty-builder/out/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: apps/web/out
+          path: apps/sporty-builder/out
 
   deploy:
     needs: build
