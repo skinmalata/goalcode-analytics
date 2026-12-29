@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError
 from app.models.accumulators import Accumulator, AccumulatorLeg
 from app.models.football import Fixture, Team
@@ -87,6 +89,22 @@ async def create_accumulator(
     unpublished = [pid for pid in prediction_ids if not found[pid][0].is_published]
     if unpublished:
         raise ConflictError("Only published predictions can be added to an accumulator")
+    unsupported = [
+        pid for pid in prediction_ids
+        if not found[pid][0].is_statistically_supported
+        or not set(found[pid][0].evidence_sources or []).intersection({"h2h", "recent_form"})
+    ]
+    if unsupported:
+        raise ConflictError("Every selection must have significant H2H or recent-form evidence")
+    pool_start = datetime.now(timezone.utc).replace(tzinfo=None)
+    pool_end = pool_start + timedelta(hours=min(settings.pool_horizon_hours, 48))
+    outside_pool = [
+        pid for pid in prediction_ids
+        if found[pid][1].kickoff_at is None
+        or not pool_start <= found[pid][1].kickoff_at <= pool_end
+    ]
+    if outside_pool:
+        raise ConflictError("Every selection must start within the rolling 48-hour pool")
 
     selections = [
         {"fixture_id": str(found[pid][1].id), "market": found[pid][0].market, "probability": float(found[pid][0].calibrated_probability)}

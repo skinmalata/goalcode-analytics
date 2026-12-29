@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import StrategyPage from "@/app/strategy/page";
 
@@ -40,5 +40,16 @@ describe("48-hour strategy page", () => {
     await waitFor(() => expect(screen.getByText("BK_TOTAL_OVER_215.5 — YES")).toBeInTheDocument());
     expect(screen.getByText("3.45")).toBeInTheDocument();
     expect(screen.getByText(/Fixture pick cap reached/)).toBeInTheDocument();
+  });
+
+  it("sends the strategy refresh flag as a JSON object", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><StrategyPage /></QueryClientProvider>);
+    const request = vi.mocked(fetch);
+    fireEvent.click(await screen.findByRole("button", { name: "Run strategy" }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/strategy/run"),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ refresh: false }) }),
+    ));
   });
 });

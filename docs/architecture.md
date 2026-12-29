@@ -12,7 +12,7 @@ GoalCode Analytics is a monorepo with five components:
 
 1. Provider adapters (`services/api/app/providers/`) fetch only documented capabilities from API-Football (football v3 and basketball v1), Sportmonks and Football-Data.org.
 2. `ingestion_service` upserts competitions, teams, fixtures and historical results. `basketball_service` does the same for basketball competitions, teams, fixtures and head-to-head/recent game scores.
-3. `prediction_service` and `basketball_service` generate market probabilities from features strictly available before kickoff, then apply `assess_evidence` using H2H or recent-form binomial tests and Wilson lower bounds.
+3. `prediction_service` and `basketball_service` generate market probabilities from features strictly available before kickoff, then apply `assess_evidence` using H2H evidence, recent-form evidence, or both, with binomial tests and Wilson lower bounds.
 4. Only selections with fair odds 3.0–5.0, `p <= 0.05` and Wilson lower above 0.20 are marked `is_statistically_supported`.
 5. The 48-hour strategy service evaluates pool health (minimum 3 qualified matches), rolling drawdown, manual pause and cap limits before publishing any picks. It records every rejection in `rejection_ledger` and halts rather than lowering evidence standards.
 6. `grading_service` settles completed fixtures using market-specific grading (including pushes and combo conditions) and feeds calibration/ROI reporting.

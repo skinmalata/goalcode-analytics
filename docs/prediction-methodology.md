@@ -22,7 +22,7 @@ GoalCode produces statistical probability estimates, not guarantees. Fair odds a
 
 - One-sided binomial upper-tail test `p <= 0.05` against the model probability.
 - Wilson lower confidence bound above `1 / max_odds = 0.20`.
-- Minimum samples: 3 H2H meetings or 8 recent-form matches (max 10 per team, no future matches).
+- Qualification accepts significant H2H evidence, significant recent-form evidence, or both. Each source needs its own minimum sample: 3 H2H meetings or 8 recent-form matches (max 10 per team, no future matches).
 - Target fair odds band `3.0–5.0` (probability `0.20–0.333`).
 
 Selection families:

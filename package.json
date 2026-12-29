@@ -4,10 +4,15 @@
   "private": true,
   "description": "GoalCode Analytics - evidence-gated football and basketball analytics platform",
   "workspaces": [
-    "apps/web"
+    "apps/web",
+    "apps/sporty-builder"
   ],
   "scripts": {
     "dev": "npm run dev --workspace=apps/web",
+    "builder:dev": "npm run dev --workspace=apps/sporty-builder -- --port 3001",
+    "builder:build": "npm run build --workspace=apps/sporty-builder",
+    "builder:typecheck": "npm run typecheck --workspace=apps/sporty-builder",
+    "builder:start": "npm run start --workspace=apps/sporty-builder -- --port 3001",
     "build": "npm run build --workspace=apps/web",
     "lint": "npm run lint --workspace=apps/web",
     "typecheck": "npm run typecheck --workspace=apps/web",

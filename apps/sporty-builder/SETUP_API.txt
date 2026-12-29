@@ -1,0 +1,122 @@
+SPORTY BUILDER API SETUP (WINDOWS)
+===================================
+
+This guide connects the standalone builder at http://localhost:3001 to the
+FastAPI service at http://localhost:8000. Generating a code requires a running
+API, a migrated database, published evidence-qualified predictions within the
+next 48 hours, and current matching SportyBet fixtures/markets. Code generation
+requests SportyBet to create a share code; it does not place a wager.
+
+1. Install prerequisites
+------------------------
+- Install Node.js 20 or newer and Python 3.11 or newer.
+- Have access to a PostgreSQL database. A Supabase project provides PostgreSQL.
+- Obtain an API-Football key if you want live fixture ingestion and prediction
+  generation. SportyBet market lookups use the configured SportyBet API base URL.
+
+2. Install project dependencies
+--------------------------------
+Open PowerShell in the project folder:
+  cd C:\Users\Toks\Documents\Apps\Deployed\sportycode
+  npm install
+  py -m venv .venv
+  .\.venv\Scripts\Activate.ps1
+  py -m pip install -r services\api\requirements.txt
+
+If PowerShell blocks activation, run this for the current terminal only:
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+  .\.venv\Scripts\Activate.ps1
+
+3. Configure the API environment
+---------------------------------
+Copy the sample environment file:
+  Copy-Item .env.example .env
+
+Edit .env and set these values:
+  DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@HOST:PORT/DBNAME
+  API_FOOTBALL_KEY=your_api_football_key
+  FOOTBALL_DATA_PROVIDER=api-football
+  SPORTYBET_REGION=ng
+  SPORTYBET_API_BASE_URL=https://www.sportybet.com
+  CORS_ORIGINS=http://localhost:3000,http://localhost:3001
+  POOL_HORIZON_HOURS=48
+
+Use the PostgreSQL connection string from your database provider. URL-encode
+special characters in the database username/password. Keep service-role keys,
+provider keys, and the database URL in .env only; do not put them in a
+NEXT_PUBLIC_* variable or commit .env.
+
+4. Apply database migrations
+-----------------------------
+Apply every SQL file in supabase\migrations in filename order to the configured
+PostgreSQL database. In Supabase, use the SQL Editor or the Supabase CLI linked
+to the same project. Do not skip earlier migrations: later tables depend on
+them. For local development, supabase\seed.sql can add reference configuration.
+Do not use seed data as a substitute for real upcoming fixtures and evidence.
+
+5. Start the API
+-----------------
+From the project root, with the virtual environment active:
+  uvicorn app.main:app --app-dir services/api --reload --host 127.0.0.1 --port 8000
+
+Check that http://127.0.0.1:8000/docs opens. The builder endpoint is
+POST /api/v1/sporty-builder/generate. It allows five requests per minute per
+client IP. Leave this terminal running.
+
+6. Start the data worker
+-------------------------
+Open a second PowerShell window in the project root, activate the same virtual
+environment, then run:
+  .\.venv\Scripts\Activate.ps1
+  py workers\scheduler.py
+
+The worker ingests fixture and historical data, generates predictions, grades
+completed matches, and refreshes the 48-hour strategy pool on its configured
+schedule. It must stay running for scheduled refreshes. For an initial refresh,
+use the existing admin strategy endpoint after the API is running:
+  POST http://127.0.0.1:8000/api/v1/strategy/run
+  JSON body: {"refresh": true}
+This admin endpoint requires an admin-authenticated request. Alternatively,
+let the worker run its scheduled jobs and check the pool status endpoint below.
+
+7. Point the standalone builder at the API
+-------------------------------------------
+The default API URL is http://localhost:8000. If you use that local address,
+no edit is needed. For another API host, set NEXT_PUBLIC_API_URL in the root
+.env before starting/building the builder, for example:
+  NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+
+The API CORS_ORIGINS setting must include the exact builder origin. Restart the
+API after changing .env. Restart/rebuild the builder after changing its API URL.
+
+8. Start and use the builder
+-----------------------------
+Open a third PowerShell window in the project root and run:
+  npm run builder:dev
+
+Open http://localhost:3001. Enter target combined odds and maximum matches,
+then click Generate code. The result should include a SportyBet share code,
+combined odds, and every match/selection with evidence source. Verify all
+fixtures and live odds in SportyBet before use.
+
+9. Check data and troubleshoot
+-------------------------------
+- Check http://127.0.0.1:8000/api/v1/strategy/status for pool size and health.
+- “No evidence-qualified selections” means fixtures/predictions are missing,
+  outside the rolling 48 hours, unpublished, or did not pass H2H/recent-form
+  evidence criteria. Check API and worker logs, provider credentials, and data.
+- “Fewer than two pool selections match” means current SportyBet events or
+  supported markets did not match enough qualified picks. Check team names,
+  kickoff dates, region, and SportyBet market availability.
+- A CORS error means the builder URL is absent from CORS_ORIGINS or the API
+  has not been restarted after the setting changed.
+- A database connection error means DATABASE_URL is invalid, unreachable, or
+  uses a non-async PostgreSQL scheme. Use postgresql+asyncpg:// in the URL.
+- Check http://127.0.0.1:8000/docs for the available API routes.
+
+Production notes
+----------------
+Deploy the API, worker, and database separately from the browser app. Set the
+production builder origin in CORS_ORIGINS and set NEXT_PUBLIC_API_URL to the
+public API URL at build time. Use HTTPS, restrict database/provider secrets,
+and keep exactly one worker scheduler active for the database.

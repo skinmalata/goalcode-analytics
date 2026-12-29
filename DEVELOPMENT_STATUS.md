@@ -56,4 +56,4 @@ Legend: [x] complete, [~] partial, [ ] not started, [!] blocked
 ## Blocked / requires external configuration
 - [!] Live provider API credentials (adapters implemented and tested with mocked responses)
 - [!] Supabase project URL, keys and PostgreSQL connection string
-- [!] Authorised SportyBet booking integration (manual slip builder provided)
+- [~] SportyBet booking-code generation from saved evidence-backed accumulator selections; live upstream behavior and full test suite still need verification

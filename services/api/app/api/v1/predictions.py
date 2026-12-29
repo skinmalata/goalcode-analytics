@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
+from app.core.config import settings
 from app.core.errors import NotFoundError
 from app.models.football import Competition, Fixture, Team
 from app.models.predictions import Prediction, PredictionFeature
@@ -52,6 +53,7 @@ async def list_predictions(
     target_odds_min: float | None = Query(default=None, ge=1),
     target_odds_max: float | None = Query(default=None, ge=1),
     evidence_only: bool = False,
+    within_pool: bool = False,
     selection_family: str | None = None,
     published_only: bool = True,
     search: str | None = None,
@@ -61,6 +63,11 @@ async def list_predictions(
 ) -> Paginated[PredictionOut]:
     query = select(Prediction).join(Fixture, Fixture.id == Prediction.fixture_id)
     count_query = select(func.count()).select_from(Prediction).join(Fixture, Fixture.id == Prediction.fixture_id)
+    if within_pool:
+        pool_start = datetime.now(timezone.utc).replace(tzinfo=None)
+        pool_end = pool_start + timedelta(hours=min(settings.pool_horizon_hours, 48))
+        query = query.where(Fixture.kickoff_at >= pool_start, Fixture.kickoff_at <= pool_end)
+        count_query = count_query.where(Fixture.kickoff_at >= pool_start, Fixture.kickoff_at <= pool_end)
     if date_filter:
         start = datetime(date_filter.year, date_filter.month, date_filter.day)
         end = datetime(date_filter.year, date_filter.month, date_filter.day, 23, 59, 59, 999999)

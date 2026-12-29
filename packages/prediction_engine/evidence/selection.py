@@ -183,7 +183,7 @@ def assess_evidence(
     significance: float = DEFAULT_SIGNIFICANCE,
     grade_fn: Callable[[str, str, int, int], str] | None = None,
 ) -> EvidenceAssessment:
-    """Gate a statistical probability with observable H2H or recent-form evidence.
+    """Gate a statistical probability with H2H or recent-form evidence.
 
     Baseline for the one-sided binomial test is the probability implied by the upper
     target-odds bound (1 / max_odds). A selection qualifies only when its model

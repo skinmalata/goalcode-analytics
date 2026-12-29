@@ -35,4 +35,4 @@ npm run lint
 npm run build
 ```
 
-After deploying, enable the `48h-pool-strategy` automation job in `public.automation_jobs` and confirm `/api/v1/strategy/status` reports the 48-hour horizon and healthy/thin/empty pool state.
+The daily historical refresh job updates recent results used by the H2H and form evidence gate. The migration enables the `48h-pool-strategy` job every 30 minutes; confirm `/api/v1/strategy/status` reports the 48-hour horizon and healthy/thin/empty pool state after deployment.

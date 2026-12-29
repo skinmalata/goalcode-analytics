@@ -80,6 +80,13 @@ export type AccumulatorOut = {
   }>;
 };
 
+export type AccumulatorList = {
+  items: AccumulatorOut[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type AdminDashboard = {
   fixtures_total: number;
   upcoming_fixtures: number;

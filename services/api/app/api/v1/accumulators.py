@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.schemas.accumulators import (
 from app.schemas.common import Paginated
 from app.security.auth import AuthContext, require_admin, require_authenticated
 from app.services.accumulator_service import create_accumulator, format_accumulator
+from app.services.booking_codes_service import create_code_from_accumulator
 
 router = APIRouter(tags=["accumulators", "booking"])
 
@@ -124,6 +125,56 @@ async def create_booking_request(
         "mode": integration.mode,
         "selections": formatted["legs"],
         "notice": "GoalCode has not generated or verified a SportyBet booking code. Create the slip on SportyBet and record the external code if desired.",
+    }
+
+
+@router.post("/accumulators/{accumulator_id}/booking-code")
+async def create_accumulator_booking_code(
+    accumulator_id: str,
+    auth: AuthContext = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_session),
+):
+    accumulator = (await session.execute(
+        select(Accumulator).where(Accumulator.id == accumulator_id)
+    )).scalar_one_or_none()
+    if accumulator is None:
+        raise NotFoundError("Accumulator not found")
+    if not auth.is_admin and str(accumulator.user_id) != auth.user_id:
+        raise ForbiddenError("Not your accumulator")
+
+    try:
+        result = await create_code_from_accumulator(session, accumulator)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    integration = (await session.execute(
+        select(BookingIntegration).where(BookingIntegration.slug == "sportybet-api")
+    )).scalar_one_or_none()
+    if integration is None:
+        integration = BookingIntegration(
+            name="SportyBet booking code API", slug="sportybet-api", mode="api",
+            is_active=True, is_verified=True, config={},
+        )
+        session.add(integration)
+        await session.flush()
+
+    booking_request = BookingRequest(
+        id=str(uuid4()), user_id=accumulator.user_id, accumulator_id=accumulator.id,
+        integration_id=integration.id, status="created", selections=result["selections"],
+    )
+    session.add(booking_request)
+    code = BookingCode(
+        id=str(uuid4()), booking_request_id=booking_request.id, user_id=accumulator.user_id,
+        code=result["code"], source="sportybet_api", is_verified=True,
+        notes="Created from saved accumulator selections",
+    )
+    session.add(code)
+    await session.commit()
+    return {
+        "code": result["code"], "resolved_count": result["resolved_count"],
+        "selections": result["selections"], "booking_request_id": booking_request.id,
+        "created_at": code.created_at,
+        "notice": "Code created by SportyBet. Confirm the fixtures and odds in SportyBet before staking.",
     }
 
 

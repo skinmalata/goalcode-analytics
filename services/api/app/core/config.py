@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_service_role_key: str = ""
     supabase_jwt_secret: str = ""
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://localhost:3001"
     rate_limit_per_minute: int = 120
     prediction_min_probability: float = 0.2
     prediction_max_selections_per_fixture: int = 6

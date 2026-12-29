@@ -4,10 +4,10 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Plus } from "lucide-react";
+import { AlertTriangle, Copy, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { accumulatorSchema, type AccumulatorForm } from "@/lib/validation";
-import type { AccumulatorOut, PredictionList } from "@/types/api";
+import type { AccumulatorList, AccumulatorOut, PredictionList } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,11 +27,11 @@ export default function AccumulatorsPage() {
 
   const predictions = useQuery({
     queryKey: ["predictions", "accumulator-pool"],
-    queryFn: () => apiFetch<PredictionList>("/api/v1/predictions?published_only=true&evidence_only=true&target_odds_min=3&target_odds_max=5&limit=100"),
+    queryFn: () => apiFetch<PredictionList>("/api/v1/predictions?published_only=true&evidence_only=true&within_pool=true&target_odds_min=3&target_odds_max=5&limit=100"),
   });
   const accs = useQuery({
     queryKey: ["accumulators"],
-    queryFn: () => apiFetch<AccumulatorOut[]>("/api/v1/accumulators", { auth: true }),
+    queryFn: () => apiFetch<AccumulatorList>("/api/v1/accumulators", { auth: true }),
     enabled: Boolean(user),
   });
 
@@ -87,7 +87,7 @@ export default function AccumulatorsPage() {
           <Card>
             <CardHeader><CardTitle>Saved accumulators</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              {accs.data?.map((a) => (
+              {accs.data?.items.map((a) => (
                 <div key={a.id} className="space-y-2 rounded-lg border border-navy-700 p-4">
                   <div className="flex items-center justify-between">
                     <span className="font-medium">{a.name}</span>
@@ -97,10 +97,10 @@ export default function AccumulatorsPage() {
                     <p className="flex items-center gap-1.5 text-xs text-amber-300"><AlertTriangle className="h-4 w-4" /> Correlation warning: legs are not statistically independent.</p>
                   )}
                   <p className="text-sm text-ink-300">Combined probability {a.combined_probability != null ? formatPercent(a.combined_probability) : "—"}</p>
-                  <ManualBookingButton accumulatorId={a.id} />
+                  <BookingCodeButton accumulatorId={a.id} />
                 </div>
               ))}
-              {!accs.data?.length && <p className="text-sm text-ink-300">No saved accumulators yet.</p>}
+              {!accs.data?.items.length && <p className="text-sm text-ink-300">No saved accumulators yet.</p>}
             </CardContent>
           </Card>
         </div>
@@ -109,17 +109,42 @@ export default function AccumulatorsPage() {
   );
 }
 
-function ManualBookingButton({ accumulatorId }: { accumulatorId: string }) {
+type BookingCodeResult = {
+  code: string;
+  resolved_count: number;
+  notice: string;
+};
+
+function BookingCodeButton({ accumulatorId }: { accumulatorId: string }) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const mutation = useMutation({
-    mutationFn: () => apiFetch<{ notice: string }>(`/api/v1/booking/requests?accumulator_id=${accumulatorId}`, { method: "POST", auth: true }),
-    onSuccess: (data) => setNotice(data.notice),
-    onError: (err: Error) => setNotice(err.message),
+    mutationFn: () => apiFetch<BookingCodeResult>(`/api/v1/accumulators/${accumulatorId}/booking-code`, { method: "POST", auth: true }),
+    onSuccess: (data) => { setCode(data.code); setCopied(false); setNotice(data.notice); },
+    onError: (err: Error) => { setCode(null); setCopied(false); setNotice(err.message); },
   });
+  const copyCode = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+    } catch {
+      setNotice("Could not copy automatically. Select and copy the code above.");
+    }
+  };
   return (
     <div className="space-y-1">
-      <Button variant="outline" size="sm" onClick={() => mutation.mutate()}>Create manual SportyBet slip</Button>
-      {notice && <p className="text-xs text-ink-300">{notice}</p>}
+      <Button variant="outline" size="sm" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+        {mutation.isPending ? "Creating SportyBet code…" : "Generate SportyBet code"}
+      </Button>
+      {code && <div className="flex items-center gap-2">
+        <code className="rounded border border-pitch-500/40 bg-navy-900 p-2 font-mono text-lg text-pitch-300">{code}</code>
+        <Button type="button" variant="ghost" size="sm" onClick={copyCode} aria-label="Copy SportyBet code">
+          <Copy className="h-4 w-4" /> {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>}
+      {notice && <p role="status" className="text-xs text-ink-300">{notice}</p>}
     </div>
   );
 }

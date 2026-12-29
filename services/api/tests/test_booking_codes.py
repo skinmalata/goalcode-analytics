@@ -41,3 +41,14 @@ async def test_sportybet_booking_code_mint_and_decode():
     assert json.loads(seen[0].content) == {"selections": selections}
     assert seen[1].url.path == "/api/ng/orders/share/KA6J7J"
     assert decoded["data"]["ticket"]["selections"][0]["eventId"] == "sr:match:72221546"
+
+
+@pytest.mark.asyncio
+async def test_sportybet_booking_code_rejects_failed_provider_response():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"bizCode": 5000, "message": "Selection unavailable"})
+
+    client = SportyBetBookingClient(transport=httpx.MockTransport(handler))
+    async with client.http.client:
+        with pytest.raises(ValueError, match="Selection unavailable"):
+            await client.create_code([{"eventId": "sr:match:1", "marketId": "1", "outcomeId": "1"}])

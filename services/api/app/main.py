@@ -3,22 +3,20 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
-from app.api.v1 import accumulators, admin, auth, booking_codes, fixtures, health, markets, predictions, results, strategy
+from app.api.v1 import accumulators, admin, auth, booking_codes, builder, fixtures, health, markets, predictions, results, strategy
 from app.core.config import settings
 from app.core.database import Base, engine
 from app.core.errors import AppError, app_error_handler, http_error_handler, provider_error_handler, unhandled_error_handler
 from app.core.logging import configure_logging, get_logger
+from app.core.rate_limit import limiter
 from app.providers.base import ProviderError
 from app import models
 
 configure_logging(settings.log_level)
 logger = get_logger("app.main")
-
-limiter = Limiter(key_func=get_remote_address, default_limits=[f"{settings.rate_limit_per_minute}/minute"])
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -73,5 +71,5 @@ async def api_root():
 
 
 app.include_router(health.router)
-for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy, booking_codes):
+for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy, booking_codes, builder):
     app.include_router(module.router, prefix="/api/v1")

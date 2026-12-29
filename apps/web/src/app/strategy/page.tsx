@@ -17,7 +17,7 @@ export default function StrategyPage() {
   const picks = useQuery({ queryKey: ["strategy-picks"], queryFn: () => apiFetch<StrategyPicksOut>("/api/v1/strategy/picks") });
   const run = useMutation({
     mutationFn: (refresh: boolean) => apiFetch<StrategyPicksOut>("/api/v1/strategy/run", {
-      method: "POST", body: JSON.stringify({ refresh }),
+      method: "POST", body: { refresh },
     }),
     onSuccess: (data) => {
       setMessage(data.halted_reason ?? `Strategy completed: ${data.picks.length} qualified picks selected`);

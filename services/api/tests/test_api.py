@@ -57,6 +57,36 @@ async def test_validation_errors(client):
 
 
 @pytest.mark.asyncio
+async def test_public_sporty_builder_returns_code_and_pool_selections(client, monkeypatch):
+    from app.api.v1 import builder
+
+    calls = []
+
+    async def fake_generate(_session, *, target_odds, max_legs):
+        calls.append((target_odds, max_legs))
+        return {
+            "code": "SB48POOL",
+            "resolved_count": 2,
+            "combined_odds": 5.12,
+            "selections": [
+                {"eventId": "sr:match:1", "marketId": "1", "outcomeId": "1"},
+                {"eventId": "sr:match:2", "marketId": "18", "specifier": "total=2.5", "outcomeId": "12"},
+            ],
+            "matches": [
+                {"home_team": "Arsenal", "away_team": "Chelsea", "market": "1X2_HOME", "selection": "HOME", "odds": 2.1, "evidence_sources": ["h2h"]},
+                {"home_team": "Milan", "away_team": "Roma", "market": "OVER_2.5", "selection": "OVER", "odds": 2.44, "evidence_sources": ["recent_form"]},
+            ],
+        }
+
+    monkeypatch.setattr(builder, "create_code_from_pool", fake_generate)
+    response = await client[0].post("/api/v1/sporty-builder/generate", json={"target_odds": 5, "max_legs": 4})
+    assert response.status_code == 200
+    assert response.json()["code"] == "SB48POOL"
+    assert response.json()["matches"][0]["evidence_sources"] == ["h2h"]
+    assert calls == [(5, 4)]
+
+
+@pytest.mark.asyncio
 async def test_prediction_generation_publishing_and_grading(client):
     ac, _ids = client
     generated = await ac.post("/api/v1/admin/predictions/generate", headers={"x-test-role": "admin"})
@@ -101,7 +131,7 @@ async def test_evidence_gated_target_odds_filters(client):
 
     picks = await ac.get("/api/v1/predictions", params={
         "published_only": False, "target_odds_min": 3.0, "target_odds_max": 5.0,
-        "evidence_only": True,
+        "evidence_only": True, "within_pool": True,
     })
     assert picks.status_code == 200
     items = picks.json()["items"]
@@ -126,7 +156,7 @@ async def test_evidence_gated_target_odds_filters(client):
 
 
 @pytest.mark.asyncio
-async def test_accumulator_and_manual_booking_flow(client):
+async def test_accumulator_and_manual_booking_flow(client, monkeypatch):
     ac, _ids = client
     await ac.post("/api/v1/admin/predictions/generate", headers={"x-test-role": "admin"})
     preds = (await ac.get("/api/v1/predictions", params={"published_only": False, "target_odds_min": 3.0, "target_odds_max": 5.0, "evidence_only": True})).json()["items"]
@@ -156,6 +186,21 @@ async def test_accumulator_and_manual_booking_flow(client):
                             headers={"x-test-role": "user"})
     assert booking.status_code == 200
     assert "has not generated or verified" in booking.json()["notice"]
+
+    async def fake_create_code(_session, _accumulator):
+        return {
+            "code": "SB12345", "resolved_count": 2,
+            "selections": [
+                {"eventId": "sr:match:1", "marketId": "1", "outcomeId": "1"},
+                {"eventId": "sr:match:2", "marketId": "18", "specifier": "total=2.5", "outcomeId": "12"},
+            ],
+        }
+
+    monkeypatch.setattr("app.api.v1.accumulators.create_code_from_accumulator", fake_create_code)
+    generated = await ac.post(f"/api/v1/accumulators/{acc['id']}/booking-code", headers={"x-test-role": "user"})
+    assert generated.status_code == 200
+    assert generated.json()["code"] == "SB12345"
+    assert generated.json()["resolved_count"] == 2
 
     code = await ac.post("/api/v1/booking/codes",
                          params={"booking_request_id": booking.json()["id"]},

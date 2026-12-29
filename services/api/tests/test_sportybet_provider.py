@@ -125,4 +125,6 @@ async def test_sportybuilder_selection_mapping():
     assert map_market_to_selection("OVER_2.5", "OVER", event) == {
         "eventId": "sr:match:72221546", "marketId": "18", "specifier": "total=2.5", "outcomeId": "12"
     }
+    assert map_market_to_selection("1X2_HOME", "AWAY", event) is None
+    assert map_market_to_selection("UNDER_2.5", "OVER", event) is None
     assert map_market_to_selection("BTTS_YES", "YES", event) is None
