@@ -103,6 +103,31 @@ def test_public_builder_mode_has_no_management_routes():
 
 
 @pytest.mark.asyncio
+async def test_builder_refreshes_empty_pool_once_without_management_endpoint(client, monkeypatch):
+    from app.api.v1 import builder
+
+    calls = {"generate": 0, "refresh": 0}
+
+    async def fake_generate(_session, *, target_odds, max_legs):
+        calls["generate"] += 1
+        if calls["generate"] == 1:
+            raise ValueError("No evidence-qualified selections are available in the next 48 hours")
+        return {"code": "LIVEPOOL", "target_odds": target_odds, "max_legs": max_legs}
+
+    async def fake_refresh(_session, *, refresh):
+        assert refresh is True
+        calls["refresh"] += 1
+
+    monkeypatch.setattr(builder, "create_code_from_pool", fake_generate)
+    monkeypatch.setattr(builder, "run_strategy", fake_refresh)
+    response = await client[0].post("/api/v1/sporty-builder/generate", json={"target_odds": 5, "max_legs": 4})
+
+    assert response.status_code == 200
+    assert response.json()["code"] == "LIVEPOOL"
+    assert calls == {"generate": 2, "refresh": 1}
+
+
+@pytest.mark.asyncio
 async def test_prediction_generation_publishing_and_grading(client):
     ac, _ids = client
     generated = await ac.post("/api/v1/admin/predictions/generate", headers={"x-test-role": "admin"})

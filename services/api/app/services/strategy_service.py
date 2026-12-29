@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -182,7 +183,17 @@ async def load_candidates(session: AsyncSession, guard: StrategyGuard) -> tuple[
     return pool, candidates
 
 
+_pool_refresh_lock = asyncio.Lock()
+
+
 async def refresh_pool(session: AsyncSession, guard: StrategyGuard) -> list[str]:
+    # The scheduler and a first builder request may both notice an empty pool.
+    # Serialize refreshes in-process to avoid duplicate provider upserts.
+    async with _pool_refresh_lock:
+        return await _refresh_pool_unlocked(session, guard)
+
+
+async def _refresh_pool_unlocked(session: AsyncSession, guard: StrategyGuard) -> list[str]:
     notes: list[str] = []
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     end = now + timedelta(hours=guard.pool_hours_max)
