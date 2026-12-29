@@ -123,9 +123,10 @@ class FootballDataCsvProvider(FootballProvider):
         away_score = self._int(raw, "FTAG")
         has_score = home_score is not None and away_score is not None
         status = "finished" if has_score else "scheduled"
-        season_id = season if season != "upcoming" else f"upcoming-{self._kickoff(raw)[:4]}"
+        season_id = self.seasons[0] if season == "upcoming" and self.seasons else season
+        external_season = "upcoming" if season == "upcoming" else season
         return ProviderFixture(
-            external_id=f"fd:{league}:{season_id}:{_slug(home)}:{_slug(away)}:{raw['Date']}",
+            external_id=f"fd:{league}:{external_season}:{_slug(home)}:{_slug(away)}:{raw['Date']}",
             competition_external_id=f"fd:{league}",
             season_external_id=f"fd:{league}:{season_id}",
             home_team_external_id=self._team_id(home),
@@ -180,11 +181,14 @@ class FootballDataCsvProvider(FootballProvider):
 
     async def get_teams(self, competition_external_id: str, season_external_id: str | None = None) -> list[ProviderTeam]:
         seen: dict[str, str] = {}
+        target_season = season_external_id.split(":")[-1] if season_external_id else None
         for season, league, raw in await self._load_rows():
             if competition_external_id != f"fd:{league}":
                 continue
-            if season_external_id and season_external_id != f"fd:{league}:{season}":
-                continue
+            if season_external_id and f"fd:{league}:{season}" != season_external_id:
+                # include upcoming fixtures mapped to the current configured season
+                if not (season == "upcoming" and target_season in self.seasons):
+                    continue
             seen[self._team_id(raw["HomeTeam"])] = raw["HomeTeam"]
             seen[self._team_id(raw["AwayTeam"])] = raw["AwayTeam"]
         return [ProviderTeam(external_id=key, name=name) for key, name in seen.items()]
