@@ -43,7 +43,9 @@ class Settings(BaseSettings):
     sportybet_schedule_cache_object: str = "upcoming/index.json"
     history_csv_base_url: str = "https://www.football-data.co.uk"
     history_csv_leagues: str = "E0,E1,D1,I1,SP1,F1"
-    history_csv_seasons: str = "2526,2425"
+    # Empty means the current football season plus the prior season. This avoids
+    # silently aging the historical sample after each season rolls over.
+    history_csv_seasons: str = ""
     history_csv_include_upcoming: bool = True
     api_football_key: str = ""
     sportmonks_api_key: str = ""

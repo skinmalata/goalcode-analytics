@@ -68,8 +68,19 @@ class FootballDataCsvProvider(FootballProvider):
     def __init__(self, *, transport: Any = None) -> None:
         self.http = ResilientHttpClient(settings.history_csv_base_url, requests_per_minute=20, transport=transport)
         self.leagues = [x.strip() for x in settings.history_csv_leagues.split(",") if x.strip()]
-        self.seasons = [x.strip() for x in settings.history_csv_seasons.split(",") if x.strip()]
+        configured_seasons = [x.strip() for x in settings.history_csv_seasons.split(",") if x.strip()]
+        self.seasons = configured_seasons or self._default_seasons()
         self._rows: list[tuple[str, str, dict[str, str]]] | None = None
+
+    @staticmethod
+    def _default_seasons() -> list[str]:
+        """Use the current and previous European football seasons by default."""
+        now = datetime.now(timezone.utc)
+        start_year = now.year if now.month >= 8 else now.year - 1
+        return [
+            f"{start_year % 100:02d}{(start_year + 1) % 100:02d}",
+            f"{(start_year - 1) % 100:02d}{start_year % 100:02d}",
+        ]
 
     async def _load_rows(self) -> list[tuple[str, str, dict[str, str]]]:
         if self._rows is not None:

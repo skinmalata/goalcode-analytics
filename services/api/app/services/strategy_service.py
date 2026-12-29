@@ -13,10 +13,11 @@ from app.models.basketball import (
     BasketballCompetition, BasketballFixture, BasketballPrediction, BasketballTeam,
     StrategyGuard, StrategyPick, StrategyRun,
 )
-from app.models.football import Competition, Fixture, Team
+from app.models.football import Competition, DataProvider, Fixture, Team
 from app.models.predictions import Prediction
 from app.models.results import PredictionResult
 from app.providers.basketball import BasketballProvider
+from app.providers.football_data_csv import FootballDataCsvProvider
 from app.providers.registry import get_default_provider
 from app.services.basketball_service import _naive_utc, pool_bounds, run_basketball_prediction_pipeline
 from app.services.ingestion_service import run_ingestion
@@ -185,6 +186,9 @@ async def refresh_pool(session: AsyncSession, guard: StrategyGuard) -> list[str]
     notes: list[str] = []
     days = (guard.pool_hours_max // 24) + 1
     start = datetime.now(timezone.utc).date()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    end = now + timedelta(hours=guard.pool_hours_max)
+    provider = None
     try:
         provider = get_default_provider()
         async with provider.http.client:
@@ -192,11 +196,45 @@ async def refresh_pool(session: AsyncSession, guard: StrategyGuard) -> list[str]
                 day = (start + timedelta(days=offset)).isoformat()
                 log = await run_ingestion(session, provider, date=day)
                 notes.append(f"football {day}: {log.status}")
-        await run_prediction_pipeline(session, auto_publish=False)
     except ValueError:
         notes.append("football provider credentials not configured; using stored fixtures")
     except Exception as exc:
         notes.append(f"football refresh failed: {type(exc).__name__}: {exc}")
+
+    # SportyBet's website feed is undocumented and can change its markup. If it
+    # fails or returns no upcoming football fixtures, use Football-Data's
+    # keyless fixtures CSV as a schedule fallback. Never combine both feeds when
+    # the primary feed is populated, which would duplicate matches in the pool.
+    primary_has_fixtures = False
+    if provider is not None and provider.slug == "sportybet":
+        provider_id = (await session.execute(
+            select(DataProvider.id).where(DataProvider.slug == provider.slug)
+        )).scalar_one_or_none()
+        if provider_id is not None:
+            primary_has_fixtures = (await session.execute(
+                select(Fixture.id).where(
+                    Fixture.provider_id == provider_id,
+                    Fixture.status == "scheduled",
+                    Fixture.kickoff_at >= now,
+                    Fixture.kickoff_at <= end,
+                ).limit(1)
+            )).first() is not None
+
+        if not primary_has_fixtures:
+            fallback = FootballDataCsvProvider()
+            try:
+                async with fallback.http.client:
+                    for offset in range(days):
+                        day = (start + timedelta(days=offset)).isoformat()
+                        log = await run_ingestion(session, fallback, date=day)
+                        notes.append(f"football-data fallback {day}: {log.status}")
+            except Exception as exc:
+                notes.append(f"football-data fallback failed: {type(exc).__name__}: {exc}")
+
+    try:
+        await run_prediction_pipeline(session, auto_publish=False)
+    except Exception as exc:
+        notes.append(f"prediction refresh failed: {type(exc).__name__}: {exc}")
 
     if settings.api_football_key:
         basketball_provider = BasketballProvider(settings.api_football_key)
