@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
-import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from bs4 import BeautifulSoup
+
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.providers.base import (
     Capability,
     FootballProvider,
@@ -20,12 +24,263 @@ from app.providers.base import (
 )
 from app.providers.http_client import ResilientHttpClient
 
-SPORT_ID = "sr:sport:1"
-MARKET_IDS = "1,18,10,29,11,26,36,14,60100"
+logger = get_logger("providers.sportybet")
+
+SPORT_IDS = {"football": "sr:sport:1", "basketball": "sr:sport:2"}
+LITE_PATHS = {
+    "football": {
+        "league_list": "/{region}/lite/condition/league?timeId=1&sportId=sr:sport:1",
+        "events_main": "/{region}/lite/events?sportId=sr:sport:1&timeId=1&marketId=1&tournamentId=",
+        "events_ou": "/{region}/lite/events?sportId=sr:sport:1&timeId=1&marketId=18&tournamentId=",
+    },
+    "basketball": {
+        "league_list": "/{region}/lite/condition/league?timeId=1&sportId=sr:sport:2",
+        "events_main": "/{region}/lite/events?sportId=sr:sport:2&timeId=1&tournamentId=",
+        "events_ou": "/{region}/lite/events?sportId=sr:sport:2&timeId=1&marketId=18&tournamentId=",
+    },
+}
+FOOTBALL_OUTCOME_SIGN = {"1": "1", "2": "X", "3": "2"}
+BASKETBALL_OUTCOME_SIGN = {"4": "1", "5": "2", "1": "1", "3": "2"}
+INDEX_TTL_SECONDS = 20 * 60
+LEAGUE_CONCURRENCY = 6
+MAX_LEAGUES = 120
 
 
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-") or "unknown"
+
+
+def _parse_day_title(text: str) -> tuple[int, int] | None:
+    match = re.search(r"(\d{2})/(\d{2})", text or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _day_to_date(day: tuple[int, int] | None, now: datetime | None = None) -> str | None:
+    if day is None:
+        return None
+    today = (now or datetime.now(timezone.utc)).date()
+    year = today.year
+    try:
+        candidate = datetime(year, day[1], day[0]).date()
+    except ValueError:
+        return None
+    if candidate < today:
+        year += 1
+        try:
+            candidate = datetime(year, day[1], day[0]).date()
+        except ValueError:
+            return None
+    return candidate.isoformat()
+
+
+def _kickoff_iso(date_str: str | None, time_str: str | None) -> str:
+    if not date_str:
+        date_str = datetime.now(timezone.utc).date().isoformat()
+    try:
+        hour, minute = (int(x) for x in (time_str or "12:00").split(":")[:2])
+        dt = datetime.fromisoformat(date_str).replace(hour=hour, minute=minute, tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        dt = datetime.fromisoformat(date_str).replace(hour=12, minute=0, tzinfo=timezone.utc)
+    return (dt - timedelta(hours=1)).isoformat()
+
+
+def split_league_title(title: str) -> tuple[str, str]:
+    title = title.strip()
+    if " - " in title:
+        country, competition = title.split(" - ", 1)
+        return country.strip(), competition.strip()
+    return "International", title
+
+
+def parse_league_list(html: str) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for anchor in soup.select(".m-filter-league a[href]"):
+        href = anchor.get("href", "")
+        match = re.search(r"tournamentId=(sr:tournament:\d+)", href)
+        if not match:
+            continue
+        tid = match.group(1)
+        if tid in seen:
+            continue
+        seen.add(tid)
+        name = " ".join(anchor.get_text(" ", strip=True).split())
+        country, competition = split_league_title(name)
+        items.append({"tid": tid, "name": name, "country": country, "competition": competition})
+    return items
+
+
+def parse_event_index(html: str, sport: str) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    outcome_sign = BASKETBALL_OUTCOME_SIGN if sport == "basketball" else FOOTBALL_OUTCOME_SIGN
+    now = datetime.now(timezone.utc)
+    events: list[dict[str, Any]] = []
+    for block in soup.select(".m-event-list-item"):
+        league = " ".join(block.select_one(".m-item-title").get_text(" ", strip=True).split()) if block.select_one(".m-item-title") else ""
+        country, competition = split_league_title(league)
+        current_day: tuple[int, int] | None = None
+        for node in block.select(".m-day-title, .m-event"):
+            if "m-day-title" in (node.get("class") or []):
+                current_day = _parse_day_title(node.get_text(" ", strip=True))
+                continue
+            left = node.select_one(".m-event-left")
+            href = left.get("href", "") if left else ""
+            match = re.search(r"eventId=(sr:match:\d+)", href)
+            home_node = node.select_one(".m-home-team .m-team-name")
+            away_node = node.select_one(".m-away-team .m-team-name")
+            home = " ".join(home_node.get_text(" ", strip=True).split()) if home_node else ""
+            away = " ".join(away_node.get_text(" ", strip=True).split()) if away_node else ""
+            if not (match and home and away):
+                continue
+            time_node = node.select_one(".m-event-time")
+            time_str = time_node.get_text(" ", strip=True) if time_node else None
+            date_str = _day_to_date(current_day, now)
+            odds: dict[str, float] = {}
+            outcomes: list[dict[str, Any]] = []
+            for outcome in node.select(".m-outcome"):
+                out_href = outcome.get("href", "")
+                m_out = re.search(r"outcomeId=(\d+)", out_href)
+                m_market = re.search(r"marketId=(\d+)", out_href)
+                m_odds = re.search(r"odds=([0-9.]+)", out_href)
+                if not (m_out and m_market and m_odds):
+                    continue
+                try:
+                    price = float(m_odds.group(1))
+                except ValueError:
+                    continue
+                sign = outcome_sign.get(m_out.group(1))
+                if sign:
+                    odds[sign] = price
+                outcomes.append({
+                    "market_id": m_market.group(1),
+                    "outcome_id": m_out.group(1),
+                    "odds": price,
+                })
+            events.append({
+                "event_id": match.group(1),
+                "home": home,
+                "away": away,
+                "time": time_str,
+                "date": date_str,
+                "kickoff_at": _kickoff_iso(date_str, time_str),
+                "league": league,
+                "country": country,
+                "competition": competition,
+                "sport": sport,
+                "odds": odds,
+                "outcomes": outcomes,
+                "totals": {},
+            })
+    return events
+
+
+def parse_totals_markets(html: str) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
+    soup = BeautifulSoup(html, "html.parser")
+    totals: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    for node in soup.select(".m-event"):
+        left = node.select_one(".m-event-left")
+        href = left.get("href", "") if left else ""
+        match = re.search(r"eventId=(sr:match:\d+)", href)
+        if not match:
+            continue
+        for outcome in node.select(".m-outcome"):
+            out_href = outcome.get("href", "")
+            m_market = re.search(r"marketId=(\d+)", out_href)
+            m_out = re.search(r"outcomeId=(\d+)", out_href)
+            m_spec = re.search(r"specifier=total%3D([0-9.]+)", out_href)
+            m_odds = re.search(r"odds=([0-9.]+)", out_href)
+            if not (m_market and m_out and m_spec and m_odds):
+                continue
+            outcome_id = m_out.group(1)
+            if outcome_id not in ("12", "13"):
+                continue
+            try:
+                price = float(m_odds.group(1))
+            except ValueError:
+                continue
+            if price <= 1:
+                continue
+            total = m_spec.group(1)
+            key = "over" if outcome_id == "12" else "under"
+            event_totals = totals.setdefault(match.group(1), {})
+            line = event_totals.setdefault(total, {})
+            existing = line.get(key)
+            if not existing or existing["market_id"] != "18":
+                line[key] = {
+                    "market_id": m_market.group(1),
+                    "outcome_id": outcome_id,
+                    "specifier": f"total={total}",
+                    "odds": price,
+                }
+    return totals
+
+
+class SportyBetScheduleStore:
+    """Optional Supabase Storage snapshot so Render restarts reuse the last good index."""
+
+    def __init__(self) -> None:
+        self.url = settings.supabase_url.rstrip("/") if settings.supabase_url else ""
+        self.key = settings.supabase_service_role_key
+        self.bucket = settings.sportybet_schedule_cache_bucket
+        self.object_path = settings.sportybet_schedule_cache_object
+        self.enabled = bool(self.url and self.key)
+        self._client: Any = None
+
+    def _headers(self) -> dict[str, str]:
+        return {"apikey": self.key, "Authorization": f"Bearer {self.key}"}
+
+    async def _ensure_bucket(self) -> None:
+        import httpx
+
+        if self._client is None:
+            self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
+        try:
+            await self._client.post(
+                "/storage/v1/bucket",
+                json={"id": self.bucket, "public": False},
+                headers=self._headers(),
+            )
+        except Exception:
+            pass
+
+    async def load(self) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        import httpx
+
+        await self._ensure_bucket()
+        try:
+            response = await self._client.get(
+                f"/storage/v1/object/{self.bucket}/{self.object_path}",
+                headers=self._headers(),
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data, dict) and isinstance(data.get("events"), list):
+                    return data
+        except Exception as exc:
+            logger.warning("sportybet_snapshot_load_failed", error=str(exc))
+        return None
+
+    async def save(self, index: dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        import httpx
+
+        await self._ensure_bucket()
+        try:
+            response = await self._client.post(
+                f"/storage/v1/object/{self.bucket}/{self.object_path}",
+                content=json.dumps(index).encode("utf-8"),
+                headers={**self._headers(), "Content-Type": "application/json", "x-upsert": "true"},
+            )
+            if response.status_code >= 400:
+                logger.warning("sportybet_snapshot_save_failed", status=response.status_code)
+        except Exception as exc:
+            logger.warning("sportybet_snapshot_save_failed", error=str(exc))
 
 
 class SportyBetProvider(FootballProvider):
@@ -48,81 +303,161 @@ class SportyBetProvider(FootballProvider):
         *,
         base_url: str | None = None,
         transport: Any = None,
+        snapshot_store: Any = None,
     ) -> None:
         self.region = (region or settings.sportybet_region).lower()
         origin = (base_url or settings.sportybet_api_base_url).rstrip("/")
         self.http = ResilientHttpClient(
             origin,
             headers={
-                "Accept": "application/json, text/plain, */*",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Origin": origin,
-                "Referer": f"{origin}/{self.region}/sport/football",
-                "Current-Country": self.region.upper(),
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                 ),
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Current-Country": self.region.upper(),
+                "Origin": origin,
+                "Referer": f"{origin}/{self.region}/sport/soccer",
             },
-            requests_per_minute=12,
+            requests_per_minute=300,
+            timeout=20.0,
             transport=transport,
         )
-        self._tournaments: list[dict[str, Any]] | None = None
+        self.snapshot_store = snapshot_store
+        self._index: dict[str, Any] | None = None
+        self._index_at = 0.0
+        self._build_lock = asyncio.Lock()
 
-    async def _load_tournaments(self, timeline: float = 48) -> list[dict[str, Any]]:
-        if self._tournaments is not None:
-            return self._tournaments
-        path = f"/api/{self.region}/factsCenter/pcUpcomingEvents"
-        tournaments: list[dict[str, Any]] = []
-        total = 1
-        page = 1
-        while len(tournaments) < total and page <= 20:
-            payload = await self.http.request_json(
-                path,
-                params={
-                    "sportId": SPORT_ID,
-                    "marketId": MARKET_IDS,
-                    "pageSize": 100,
-                    "pageNum": page,
-                    "todayGames": "false",
-                    "timeline": timeline,
-                    "_t": int(time.time() * 1000),
-                },
-            )
-            if payload.get("bizCode") != 10000:
-                raise ProviderError(f"SportyBet returned bizCode {payload.get('bizCode')}")
-            data = payload.get("data") or {}
-            batch = data.get("tournaments") or []
-            total = int(data.get("totalNum") or 0)
-            if not batch:
-                break
-            tournaments.extend(batch)
-            page += 1
-        self._tournaments = tournaments
-        return tournaments
+    async def get_event_index(self, *, force: bool = False) -> dict[str, Any]:
+        now = asyncio.get_event_loop().time()
+        if not force and self._index is not None and now - self._index_at < INDEX_TTL_SECONDS:
+            return self._index
+        if not force and self._index is None:
+            store = self.snapshot_store or SportyBetScheduleStore()
+            snapshot = await store.load()
+            if snapshot is not None:
+                self._index = snapshot
+                self._index_at = now
+                return snapshot
+        async with self._build_lock:
+            now = asyncio.get_event_loop().time()
+            if not force and self._index is not None and now - self._index_at < INDEX_TTL_SECONDS:
+                return self._index
+            index = await self._build_index()
+            self._index = index
+            self._index_at = asyncio.get_event_loop().time()
+            store = self.snapshot_store or SportyBetScheduleStore()
+            await store.save(index)
+            return index
+
+    async def _build_index(self) -> dict[str, Any]:
+        events: list[dict[str, Any]] = []
+        leagues: list[dict[str, Any]] = []
+        semaphore = asyncio.Semaphore(LEAGUE_CONCURRENCY)
+
+        async def fetch_text(path: str) -> str:
+            async with semaphore:
+                return await self.http.request_text(path)
+
+        for sport, paths in LITE_PATHS.items():
+            league_path = paths["league_list"].format(region=self.region)
+            try:
+                league_html = await self.http.request_text(league_path)
+            except Exception as exc:
+                logger.warning("sportybet_league_list_failed", sport=sport, error=str(exc))
+                continue
+            sport_leagues = parse_league_list(league_html)[:MAX_LEAGUES]
+            for league in sport_leagues:
+                league["sport"] = sport
+            leagues.extend(sport_leagues)
+
+            async def load_league(league: dict[str, Any]) -> list[dict[str, Any]]:
+                tid = league["tid"]
+                try:
+                    html = await fetch_text(paths["events_main"].format(region=self.region) + tid)
+                    parsed = parse_event_index(html, sport)
+                except Exception as exc:
+                    logger.debug("sportybet_events_failed", tid=tid, error=str(exc))
+                    return []
+                try:
+                    ou_html = await fetch_text(paths["events_ou"].format(region=self.region) + tid)
+                    totals = parse_totals_markets(ou_html)
+                except Exception:
+                    totals = {}
+                for event in parsed:
+                    event["tid"] = tid
+                    event["totals"] = totals.get(event["event_id"], {})
+                return parsed
+
+            results = await asyncio.gather(*(load_league(item) for item in sport_leagues))
+            for batch in results:
+                events.extend(batch)
+        index = {
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "leagues": leagues,
+            "events": events,
+        }
+        logger.info("sportybet_index_built", leagues=len(leagues), events=len(events))
+        return index
+
+    def _competitions(self, index: dict[str, Any]) -> list[dict[str, Any]]:
+        seen: dict[str, dict[str, Any]] = {}
+        for league in index.get("leagues", []):
+            if league.get("sport") != "football":
+                continue
+            tid = str(league["tid"])
+            country = _slug(league.get("country") or "International")
+            seen.setdefault(tid, {
+                "external_id": tid,
+                "name": league.get("competition") or league.get("name") or tid,
+                "country": league.get("country") or "International",
+                "country_external_id": country,
+                "short_name": None,
+                "competition_type": "league",
+            })
+        for event in self._football_events(index):
+            tid = str(event.get("tid") or "")
+            if not tid:
+                continue
+            country = event.get("country") or "International"
+            seen.setdefault(tid, {
+                "external_id": tid,
+                "name": event.get("competition") or event.get("league") or tid,
+                "country": country,
+                "country_external_id": _slug(country),
+                "short_name": None,
+                "competition_type": "league",
+            })
+        return list(seen.values())
+
+    def _football_events(self, index: dict[str, Any]) -> list[dict[str, Any]]:
+        return [e for e in index.get("events", []) if e.get("sport") == "football"]
+
+    def _team_id(self, name: str) -> str:
+        return f"sbteam:{_slug(name)}"
+
+    @staticmethod
+    def _season_id(competition_id: str, kickoff_at: str) -> str:
+        return f"{competition_id}:{kickoff_at[:4]}"
 
     async def get_countries(self) -> list[ProviderCountry]:
+        index = await self.get_event_index()
         seen: dict[str, str] = {}
-        for tournament in await self._load_tournaments():
-            name = str(tournament.get("categoryName") or "Unknown")
-            seen.setdefault(_slug(name), name)
-        return [ProviderCountry(external_id=key, name=name, code=name[:3].upper()) for key, name in seen.items()]
+        for comp in self._competitions(index):
+            country_id = comp["country_external_id"] or "unknown"
+            seen.setdefault(country_id, comp.get("country") or country_id.replace("-", " ").title())
+        return sorted(
+            [ProviderCountry(external_id=key, name=name, code=name[:3].upper()) for key, name in seen.items()],
+            key=lambda c: c.name,
+        )
 
     async def get_competitions(self, country_external_id: str | None = None) -> list[ProviderCompetition]:
-        items: list[ProviderCompetition] = []
-        for tournament in await self._load_tournaments():
-            category = _slug(str(tournament.get("categoryName") or "Unknown"))
-            if country_external_id is not None and category != country_external_id:
-                continue
-            items.append(
-                ProviderCompetition(
-                    external_id=str(tournament["id"]),
-                    name=str(tournament.get("name") or tournament["id"]),
-                    country_external_id=category,
-                    competition_type="league",
-                )
-            )
-        return items
+        index = await self.get_event_index()
+        items = self._competitions(index)
+        if country_external_id is not None:
+            items = [c for c in items if c["country_external_id"] == country_external_id]
+        return [ProviderCompetition(**{k: v for k, v in c.items() if k != "country"}) for c in items]
 
     async def get_seasons(self, competition_external_id: str) -> list[ProviderSeason]:
         year = datetime.now(timezone.utc).year
@@ -137,29 +472,14 @@ class SportyBetProvider(FootballProvider):
         ]
 
     async def get_teams(self, competition_external_id: str, season_external_id: str | None = None) -> list[ProviderTeam]:
+        index = await self.get_event_index()
         seen: dict[str, str] = {}
-        for tournament in await self._load_tournaments():
-            if str(tournament.get("id")) != str(competition_external_id):
+        for event in self._football_events(index):
+            if str(event.get("tid") or "") != str(competition_external_id):
                 continue
-            for event in tournament.get("events") or []:
-                for prefix in ("home", "away"):
-                    external_id = event.get(f"{prefix}TeamId")
-                    name = event.get(f"{prefix}TeamName")
-                    if external_id and name:
-                        seen[str(external_id)] = str(name)
+            for name in (event["home"], event["away"]):
+                seen[self._team_id(name)] = name
         return [ProviderTeam(external_id=key, name=name) for key, name in seen.items()]
-
-    @staticmethod
-    def _kickoff(event: dict[str, Any]) -> str:
-        millis = int(event.get("estimateStartTime") or 0)
-        return datetime.fromtimestamp(millis / 1000, tz=timezone.utc).isoformat()
-
-    @staticmethod
-    def _status(event: dict[str, Any]) -> str:
-        status = normalise_status(event.get("status") or event.get("matchStatus"))
-        if status == "unknown":
-            status = "scheduled"
-        return status
 
     async def get_fixtures(
         self,
@@ -170,57 +490,75 @@ class SportyBetProvider(FootballProvider):
         from_date: str | None = None,
         to_date: str | None = None,
     ) -> list[ProviderFixture]:
+        index = await self.get_event_index()
         items: list[ProviderFixture] = []
-        for tournament in await self._load_tournaments():
-            competition_id = str(tournament["id"])
-            if competition_external_id and competition_id != str(competition_external_id):
+        for event in self._football_events(index):
+            tid = event.get("tid")
+            if not tid:
                 continue
-            for event in tournament.get("events") or []:
-                kickoff = self._kickoff(event)
-                season_id = f"{competition_id}:{kickoff[:4]}"
-                if season_external_id and season_id != str(season_external_id):
-                    continue
-                if date and kickoff[:10] != date:
-                    continue
-                if from_date and kickoff[:10] < from_date:
-                    continue
-                if to_date and kickoff[:10] > to_date:
-                    continue
-                items.append(
-                    ProviderFixture(
-                        external_id=str(event["eventId"]),
-                        competition_external_id=competition_id,
-                        season_external_id=season_id,
-                        home_team_external_id=str(event["homeTeamId"]),
-                        away_team_external_id=str(event["awayTeamId"]),
-                        kickoff_at=kickoff,
-                        status=self._status(event),
-                        raw=event,
-                    )
+            comp_id = str(tid)
+            kickoff = event.get("kickoff_at") or ""
+            season_id = self._season_id(comp_id, kickoff)
+            if competition_external_id and comp_id != str(competition_external_id):
+                continue
+            if season_external_id and season_id != str(season_external_id):
+                continue
+            if date and kickoff[:10] != date:
+                continue
+            if from_date and kickoff[:10] < from_date:
+                continue
+            if to_date and kickoff[:10] > to_date:
+                continue
+            raw = {
+                "event_id": event["event_id"],
+                "league": event.get("league"),
+                "odds": event.get("odds") or {},
+                "outcomes": event.get("outcomes") or [],
+                "totals": event.get("totals") or {},
+                "kickoff_at": kickoff,
+            }
+            items.append(
+                ProviderFixture(
+                    external_id=event["event_id"],
+                    competition_external_id=comp_id,
+                    season_external_id=season_id,
+                    home_team_external_id=self._team_id(event["home"]),
+                    away_team_external_id=self._team_id(event["away"]),
+                    kickoff_at=kickoff,
+                    status=normalise_status(event.get("status")) if event.get("status") else "scheduled",
+                    raw=raw,
                 )
+            )
         return items
 
     async def get_odds(self, fixture_external_id: str) -> list[ProviderOdds]:
+        index = await self.get_event_index()
         captured_at = datetime.now(timezone.utc).isoformat()
         result: list[ProviderOdds] = []
-        for tournament in await self._load_tournaments():
-            for event in tournament.get("events") or []:
-                if str(event.get("eventId")) != str(fixture_external_id):
-                    continue
-                for market in event.get("markets") or []:
-                    for outcome in market.get("outcomes") or []:
-                        try:
-                            odds = float(outcome["odds"])
-                        except (KeyError, TypeError, ValueError):
-                            continue
-                        result.append(
-                            ProviderOdds(
-                                fixture_external_id=fixture_external_id,
-                                market=str(market["id"]),
-                                selection=str(outcome.get("desc") or outcome.get("id")),
-                                odds=odds,
-                                bookmaker=self.name,
-                                captured_at=captured_at,
-                            )
+        for event in self._football_events(index):
+            if event["event_id"] != str(fixture_external_id):
+                continue
+            for outcome in event.get("outcomes") or []:
+                result.append(
+                    ProviderOdds(
+                        fixture_external_id=fixture_external_id,
+                        market=str(outcome["market_id"]),
+                        selection=str(outcome["outcome_id"]),
+                        odds=float(outcome["odds"]),
+                        bookmaker=self.name,
+                        captured_at=captured_at,
+                    )
+                )
+            for line, sides in (event.get("totals") or {}).items():
+                for side in sides.values():
+                    result.append(
+                        ProviderOdds(
+                            fixture_external_id=fixture_external_id,
+                            market=str(side["market_id"]),
+                            selection=f"{'Over' if side['outcome_id'] == '12' else 'Under'} {line}",
+                            odds=float(side["odds"]),
+                            bookmaker=self.name,
+                            captured_at=captured_at,
                         )
+                    )
         return result

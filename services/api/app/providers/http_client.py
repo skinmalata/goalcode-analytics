@@ -93,3 +93,36 @@ class ResilientHttpClient:
     async def request_text(self, path: str, params: dict[str, Any] | None = None) -> str:
         response = await self._request(path, params)
         return response.text
+
+    async def post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        for attempt in range(self.max_retries + 1):
+            await self._throttle()
+            try:
+                response = await self.client.post(path, json=payload)
+            except httpx.HTTPError as exc:
+                if attempt >= self.max_retries:
+                    raise ProviderError(f"Provider request failed: {type(exc).__name__}") from exc
+                await asyncio.sleep(2 ** attempt)
+                continue
+            if response.status_code == 429:
+                retry_after = float(response.headers.get("Retry-After", 2 ** (attempt + 1)))
+                if attempt >= self.max_retries:
+                    raise ProviderError("Provider rate limit exceeded")
+                await asyncio.sleep(min(retry_after, 60.0))
+                continue
+            if response.status_code >= 500:
+                if attempt >= self.max_retries:
+                    raise ProviderError(f"Provider server error {response.status_code}")
+                await asyncio.sleep(2 ** attempt)
+                continue
+            if response.status_code >= 400:
+                raise ProviderError(f"Provider client error {response.status_code} for {path}")
+            try:
+                return response.json()
+            except ValueError as exc:
+                snippet = " ".join(response.text[:200].split())
+                raise ProviderError(
+                    f"Invalid JSON from provider at {path} (status={response.status_code}, body={snippet!r})"
+                ) from exc
+        raise ProviderError("Provider request exhausted retries")

@@ -7,7 +7,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.api.v1 import accumulators, admin, auth, fixtures, health, markets, predictions, results, strategy
+from app.api.v1 import accumulators, admin, auth, booking_codes, fixtures, health, markets, predictions, results, strategy
 from app.core.config import settings
 from app.core.database import Base, engine
 from app.core.errors import AppError, app_error_handler, http_error_handler, unhandled_error_handler
@@ -71,5 +71,5 @@ async def api_root():
 
 
 app.include_router(health.router)
-for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy):
+for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy, booking_codes):
     app.include_router(module.router, prefix="/api/v1")

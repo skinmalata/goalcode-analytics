@@ -66,6 +66,7 @@ export default function AdminPage() {
         <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/admin/predictions/generate" })}>Generate predictions</Button>
         <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/strategy/run", body: { refresh: true } })}>Run strategy</Button>
         <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/admin/results/grade" })}>Grade results</Button>
+        <Button variant="outline" onClick={() => action.mutate({ path: "/api/v1/booking-codes/create", body: {} })}>Create SportyBet code</Button>
       </div>
       {message && <p className="text-sm text-ink-300">{message}</p>}
       <Card>
