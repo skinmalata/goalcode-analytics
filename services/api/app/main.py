@@ -10,8 +10,9 @@ from slowapi.util import get_remote_address
 from app.api.v1 import accumulators, admin, auth, booking_codes, fixtures, health, markets, predictions, results, strategy
 from app.core.config import settings
 from app.core.database import Base, engine
-from app.core.errors import AppError, app_error_handler, http_error_handler, unhandled_error_handler
+from app.core.errors import AppError, app_error_handler, http_error_handler, provider_error_handler, unhandled_error_handler
 from app.core.logging import configure_logging, get_logger
+from app.providers.base import ProviderError
 from app import models
 
 configure_logging(settings.log_level)
@@ -51,6 +52,7 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(ProviderError, provider_error_handler)
 app.add_exception_handler(500, unhandled_error_handler)
 
 app.add_middleware(
