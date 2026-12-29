@@ -68,9 +68,9 @@ app.add_exception_handler(500, unhandled_error_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Secret"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"] if settings.public_builder_only else ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -82,6 +82,15 @@ async def api_root():
     return {"name": "GoalCode Analytics API", "version": "1.0.0", "docs": "/docs"}
 
 
-app.include_router(health.router)
-for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy, booking_codes, builder):
-    app.include_router(module.router, prefix="/api/v1")
+def register_api_routes(application: FastAPI, *, builder_only: bool) -> None:
+    """Mount only the public product surface when running the standalone builder."""
+    application.include_router(health.router)
+    if builder_only:
+        application.include_router(health.router, prefix="/api/v1")
+        application.include_router(builder.router, prefix="/api/v1")
+        return
+    for module in (health, fixtures, predictions, markets, results, accumulators, admin, auth, strategy, booking_codes, builder):
+        application.include_router(module.router, prefix="/api/v1")
+
+
+register_api_routes(app, builder_only=settings.public_builder_only)

@@ -52,3 +52,5 @@ services:
         value: "15"
       - key: RUN_SCHEDULER_INLINE
         value: "true"
+      - key: PUBLIC_BUILDER_ONLY
+        value: "true"

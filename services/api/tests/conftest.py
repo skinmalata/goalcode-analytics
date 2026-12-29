@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 API_ROOT = Path(__file__).resolve().parents[1]
 ROOT = API_ROOT.parents[1]
+os.environ.setdefault("PUBLIC_BUILDER_ONLY", "false")
 for path in (str(API_ROOT), str(ROOT / "packages")):
     if path not in sys.path:
         sys.path.insert(0, path)

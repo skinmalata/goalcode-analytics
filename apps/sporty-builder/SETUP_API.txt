@@ -70,14 +70,10 @@ environment, then run:
   .\.venv\Scripts\Activate.ps1
   py workers\scheduler.py
 
-The worker ingests fixture and historical data, generates predictions, grades
-completed matches, and refreshes the 48-hour strategy pool on its configured
-schedule. It must stay running for scheduled refreshes. For an initial refresh,
-use the existing admin strategy endpoint after the API is running:
-  POST http://127.0.0.1:8000/api/v1/strategy/run
-  JSON body: {"refresh": true}
-This admin endpoint requires an admin-authenticated request. Alternatively,
-let the worker run its scheduled jobs and check the pool status endpoint below.
+The API scheduler ingests the SportyBet schedule, refreshes predictions, and
+updates the 48-hour strategy pool automatically. The standalone builder has no
+login or management endpoints. Keep the API process running and allow its
+scheduled refresh to populate the pool before generating a code.
 
 7. Point the standalone builder at the API
 -------------------------------------------
@@ -101,7 +97,9 @@ fixtures and live odds in SportyBet before use.
 
 9. Check data and troubleshoot
 -------------------------------
-- Check http://127.0.0.1:8000/api/v1/strategy/status for pool size and health.
+- Check http://127.0.0.1:8000/api/v1/health for API/database health. Pool refresh
+  details are available in the API and worker logs; the public builder API has
+  no strategy or management routes.
 - “No evidence-qualified selections” means fixtures/predictions are missing,
   outside the rolling 48 hours, unpublished, or did not pass H2H/recent-form
   evidence criteria. Check API and worker logs, provider credentials, and data.

@@ -86,6 +86,22 @@ async def test_public_sporty_builder_returns_code_and_pool_selections(client, mo
     assert calls == [(5, 4)]
 
 
+def test_public_builder_mode_has_no_management_routes():
+    from fastapi import FastAPI
+    from app.main import register_api_routes
+
+    public_app = FastAPI()
+    register_api_routes(public_app, builder_only=True)
+    paths = set(public_app.openapi()["paths"])
+    assert "/api/v1/sporty-builder/generate" in paths
+    assert "/api/v1/health" in paths
+    assert not any(path.startswith("/api/v1/admin") for path in paths)
+    assert not any(path.startswith("/api/v1/auth") for path in paths)
+    assert "/api/v1/strategy/run" not in paths
+    assert "/api/v1/strategy/guard" not in paths
+    assert not any(path.startswith("/api/v1/accumulators") for path in paths)
+
+
 @pytest.mark.asyncio
 async def test_prediction_generation_publishing_and_grading(client):
     ac, _ids = client
