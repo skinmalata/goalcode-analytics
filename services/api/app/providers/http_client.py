@@ -81,10 +81,14 @@ class ResilientHttpClient:
 
     async def request_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         response = await self._request(path, params)
+        content_type = (response.headers.get("content-type") or "").lower()
         try:
             return response.json()
         except ValueError as exc:
-            raise ProviderError(f"Invalid JSON from provider at {path}") from exc
+            snippet = " ".join(response.text[:200].split())
+            raise ProviderError(
+                f"Invalid JSON from provider at {path} (status={response.status_code}, content-type={content_type}, body={snippet!r})"
+            ) from exc
 
     async def request_text(self, path: str, params: dict[str, Any] | None = None) -> str:
         response = await self._request(path, params)
