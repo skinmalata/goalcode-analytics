@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
+from itertools import combinations
 from typing import Any
 
 from sqlalchemy import select
@@ -353,6 +355,11 @@ async def create_code_from_pool(
             str(source) for source in (prediction.evidence_sources or [])
             if str(source).lower() in {"h2h", "recent_form"}
         ]
+        # Keep the pool's defining gate explicit at the point of use as well as
+        # relying on the upstream supported flag. This prevents stale or
+        # partially migrated rows from entering a generated ticket.
+        if not evidence_sources:
+            continue
         candidates.append({
             "prediction": prediction,
             "fixture": fixture,
@@ -364,25 +371,41 @@ async def create_code_from_pool(
             "away": away,
         })
 
-    chosen: list[dict[str, Any]] = []
-    combined_odds = 1.0
-    for candidate in candidates:
-        if len(chosen) >= max_legs:
-            break
-        chosen.append(candidate)
-        combined_odds *= candidate["odds"]
-        if len(chosen) >= 2 and combined_odds >= target_odds:
-            break
-    if len(chosen) < 2:
+    if len(candidates) < 2:
         raise ValueError("Fewer than two pool selections currently match SportyBet fixtures and markets")
-    if combined_odds < target_odds:
+
+    # Search small, high-quality combinations instead of blindly multiplying
+    # the first picks. The bounded candidate window keeps request cost steady.
+    ranked = candidates[:12]
+    options: list[tuple[float, list[dict[str, Any]], float]] = []
+    for leg_count in range(2, min(max_legs, len(ranked)) + 1):
+        for combo in combinations(ranked, leg_count):
+            odds = 1.0
+            for item in combo:
+                odds *= item["odds"]
+            # Prefer a result near target, with a small preference for fewer legs.
+            options.append((abs(odds - target_odds) + (leg_count - 2) * 0.015, list(combo), odds))
+    if not options:
         raise ValueError(
-            f"The available pool only reaches {combined_odds:.2f} odds with {len(chosen)} matches. Lower the target or allow more matches."
+            "The live pool does not contain a valid two-match combination near the requested odds. Lower the target or allow more matches."
         )
+    options.sort(key=lambda option: option[0])
 
     booking_client = client or SportyBetBookingClient()
     async with booking_client.http.client:
-        result = await booking_client.create_code([item["native"] for item in chosen])
+        last_error: Exception | None = None
+        result = None
+        # SportyBet can invalidate a leg between schedule fetch and mint. Try
+        # several alternate evidence-qualified combinations before returning.
+        for _, chosen, combined_odds in options[:8]:
+            try:
+                result = await booking_client.create_code([item["native"] for item in chosen])
+                break
+            except (ValueError, RuntimeError) as exc:
+                last_error = exc
+                logger.info("SportyBet rejected a generated combination; trying another: %s", exc)
+        if result is None:
+            raise ValueError(f"SportyBet rejected the available live combinations: {last_error or 'unknown provider error'}")
     result["resolved_count"] = len(chosen)
     result["combined_odds"] = round(combined_odds, 2)
     result["matches"] = [

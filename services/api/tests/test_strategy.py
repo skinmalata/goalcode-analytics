@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -6,10 +7,11 @@ from sqlalchemy import select
 
 from app.core.database import SessionLocal
 from app.models.basketball import BasketballFixture, StrategyGuard
-from app.models.football import Fixture
+from app.models.football import DataProvider, Fixture
 from app.models.predictions import ModelVersion
 from app.services.basketball_service import generate_basketball_fixture_predictions, run_basketball_prediction_pipeline
 from app.services.prediction_service import run_prediction_pipeline
+from app.services import strategy_service
 
 
 @pytest.mark.asyncio
@@ -78,3 +80,34 @@ async def test_strategy_guard_halt_and_caps(client):
     assert halted.json()["guards_active"] is False
     assert halted.json()["picks"] == []
     assert "paused" in halted.json()["halted_reason"].lower()
+
+
+@pytest.mark.asyncio
+async def test_sportybet_pool_refresh_ingests_schedule_once(client, monkeypatch):
+    calls = []
+
+    class CachedSportyBet:
+        slug = "sportybet"
+
+    async def fake_ingestion(_session, provider, **kwargs):
+        calls.append((provider.slug, kwargs))
+        return SimpleNamespace(status="completed", records_processed=7)
+
+    async def fake_predictions(*_args, **_kwargs):
+        return SimpleNamespace(predictions_created=0)
+
+    async def fake_basketball(*_args, **_kwargs):
+        return {"fixtures_in_pool": 0, "predictions_created": 0}
+
+    monkeypatch.setattr(strategy_service.settings, "football_data_provider", "sportybet")
+    monkeypatch.setattr(strategy_service, "get_shared_sportybet_provider", lambda: CachedSportyBet())
+    monkeypatch.setattr(strategy_service, "run_ingestion", fake_ingestion)
+    monkeypatch.setattr(strategy_service, "run_prediction_pipeline", fake_predictions)
+    monkeypatch.setattr(strategy_service, "run_basketball_prediction_pipeline", fake_basketball)
+
+    async with SessionLocal() as session:
+        notes = await strategy_service.refresh_pool(session, SimpleNamespace(pool_hours_max=48))
+
+    assert calls[0] == ("sportybet", {})
+    assert len(calls) == 2  # one SportyBet index pass and one CSV fallback pass
+    assert "football schedule: completed; 7 records processed" in notes

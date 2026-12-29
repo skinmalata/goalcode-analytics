@@ -20,6 +20,8 @@ FACTORIES = {
     "manual": (ManualProvider, None),
 }
 
+_shared_sportybet_provider: SportyBetProvider | None = None
+
 
 def configured_provider_slugs() -> list[str]:
     return [slug for slug, (_cls, key_field) in FACTORIES.items() if key_field is None or getattr(settings, key_field)]
@@ -43,3 +45,18 @@ def get_default_provider(*, transport: Any = None) -> FootballProvider:
         available = configured_provider_slugs()
         slug = available[0]
     return create_provider(slug, transport=transport)
+
+
+def get_shared_sportybet_provider() -> SportyBetProvider:
+    """Return the process-wide schedule resolver used by the builder and worker."""
+    global _shared_sportybet_provider
+    if _shared_sportybet_provider is None:
+        _shared_sportybet_provider = SportyBetProvider()
+    return _shared_sportybet_provider
+
+
+async def close_shared_sportybet_provider() -> None:
+    global _shared_sportybet_provider
+    if _shared_sportybet_provider is not None:
+        await _shared_sportybet_provider.close()
+        _shared_sportybet_provider = None

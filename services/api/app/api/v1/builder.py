@@ -25,10 +25,12 @@ async def generate_sporty_code(
 ):
     """Create a SportyBet share code using only the current qualified 48h pool."""
     try:
+        provider = getattr(request.app.state, "sportybet_provider", None)
         return await create_code_from_pool(
             session,
             target_odds=payload.target_odds,
             max_legs=payload.max_legs,
+            **({"provider": provider} if provider is not None else {}),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -71,3 +71,32 @@ async def test_strategy_job_runs_refresh(worker_env, monkeypatch):
     result = await scheduler.execute_job("strategy")
     assert result["status"] == "completed"
     assert result["processed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_scheduler_bootstraps_missing_strategy_job(worker_env):
+    await scheduler.ensure_strategy_job()
+    async with worker_env() as session:
+        job = (await session.execute(
+            scheduler.select(AutomationJob).where(AutomationJob.job_type == "strategy")
+        )).scalars().one()
+        assert job.name == "48h-pool-strategy"
+        assert job.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_scheduler_does_not_reenable_disabled_strategy_job(worker_env):
+    async with worker_env() as session:
+        session.add(AutomationJob(
+            id=str(uuid4()), name="disabled-strategy", job_type="strategy",
+            enabled=False, interval_minutes=30,
+        ))
+        await session.commit()
+
+    await scheduler.ensure_strategy_job()
+    async with worker_env() as session:
+        jobs = (await session.execute(
+            scheduler.select(AutomationJob).where(AutomationJob.job_type == "strategy")
+        )).scalars().all()
+        assert len(jobs) == 1
+        assert jobs[0].enabled is False

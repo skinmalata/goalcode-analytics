@@ -56,6 +56,25 @@ async def acquire_job(session: AsyncSession, job_type: str) -> AutomationJob | N
     return job
 
 
+async def ensure_strategy_job() -> None:
+    """Keep schedule refresh enabled by default on deployments missing its seed row."""
+    async with session_factory() as session:
+        existing = (await session.execute(
+            select(AutomationJob).where(AutomationJob.job_type == "strategy").limit(1)
+        )).scalars().first()
+        if existing is not None:
+            return
+        session.add(AutomationJob(
+            name="48h-pool-strategy",
+            job_type="strategy",
+            enabled=True,
+            schedule_cron="*/30 * * * *",
+            interval_minutes=settings.pool_refresh_minutes,
+        ))
+        await session.commit()
+        logger.info("strategy_refresh_job_created", interval_minutes=settings.pool_refresh_minutes)
+
+
 async def execute_job(job_type: str) -> dict:
     async with session_factory() as session:
         if await is_paused(session):
@@ -107,6 +126,10 @@ async def execute_job(job_type: str) -> dict:
 
 async def run_scheduler() -> None:
     logger.info("scheduler_started", interval_minutes=settings.scheduler_interval_minutes)
+    try:
+        await ensure_strategy_job()
+    except Exception as exc:
+        logger.exception("strategy_refresh_job_bootstrap_failed", error=str(exc))
     while True:
         try:
             for job_type in ("historical", "ingestion", "predictions", "grading", "strategy"):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from app.providers.base import ProviderError
 from app.providers.sportybet import (
     SportyBetProvider,
     parse_event_index,
@@ -89,6 +90,13 @@ def test_parsers_extract_leagues_events_and_totals():
     assert totals["sr:match:72221546"]["2.5"]["under"]["specifier"] == "total=2.5"
 
 
+def test_league_parser_finds_links_outside_the_old_wrapper():
+    html = '<a href="/ng/lite/events?tournamentId=sr:tournament:88">Italy - Serie A</a>'
+    leagues = parse_league_list(html)
+    assert leagues[0]["tid"] == "sr:tournament:88"
+    assert leagues[0]["competition"] == "Serie A"
+
+
 @pytest.mark.asyncio
 async def test_sportybet_maps_fixtures_and_odds_from_lite_html():
     provider = _provider()
@@ -128,3 +136,45 @@ async def test_sportybuilder_selection_mapping():
     assert map_market_to_selection("1X2_HOME", "AWAY", event) is None
     assert map_market_to_selection("UNDER_2.5", "OVER", event) is None
     assert map_market_to_selection("BTTS_YES", "YES", event) is None
+
+
+@pytest.mark.asyncio
+async def test_provider_restores_fresh_persisted_schedule_without_scraping():
+    class FreshStore:
+        async def load(self):
+            from datetime import datetime, timezone
+            return {"fetched_at": datetime.now(timezone.utc).isoformat(), "events": [{"event_id": "cached"}]}
+
+        async def save(self, _index):
+            raise AssertionError("fresh cache should not be rewritten")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("fresh cache should avoid a network scrape")
+
+    provider = SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=FreshStore())
+    index = await provider.get_event_index()
+    assert index["events"][0]["event_id"] == "cached"
+    await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_rejects_empty_schedule_and_does_not_persist_it():
+    class EmptyStore:
+        saved = False
+
+        async def load(self):
+            return None
+
+        async def save(self, _index):
+            self.saved = True
+
+    store = EmptyStore()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html></html>")
+
+    provider = SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=store)
+    with pytest.raises(ProviderError, match="no scheduled events"):
+        await provider.get_event_index(force=True)
+    assert store.saved is False
+    await provider.close()

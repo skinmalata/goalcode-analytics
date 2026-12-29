@@ -42,6 +42,7 @@ LITE_PATHS = {
 FOOTBALL_OUTCOME_SIGN = {"1": "1", "2": "X", "3": "2"}
 BASKETBALL_OUTCOME_SIGN = {"4": "1", "5": "2", "1": "1", "3": "2"}
 INDEX_TTL_SECONDS = 20 * 60
+INDEX_MAX_AGE_SECONDS = 24 * 60 * 60
 LEAGUE_CONCURRENCY = 6
 MAX_LEAGUES = 120
 
@@ -98,7 +99,10 @@ def parse_league_list(html: str) -> list[dict[str, Any]]:
     soup = BeautifulSoup(html, "html.parser")
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for anchor in soup.select(".m-filter-league a[href]"):
+    # The Lite page has moved these links outside .m-filter-league in some
+    # layouts. Match SportyBuilder's broader href scan and validate the
+    # tournament id instead of relying on one wrapper class.
+    for anchor in soup.select("a[href]"):
         href = anchor.get("href", "")
         match = re.search(r"tournamentId=(sr:tournament:\d+)", href)
         if not match:
@@ -320,7 +324,9 @@ class SportyBetProvider(FootballProvider):
                 "Origin": origin,
                 "Referer": f"{origin}/{self.region}/sport/soccer",
             },
-            requests_per_minute=300,
+            # The resolver runs six league workers like WinFullTime. Keep the
+            # shared throttle high enough that it does not serialize the feed.
+            requests_per_minute=1200,
             timeout=20.0,
             transport=transport,
         )
@@ -328,6 +334,7 @@ class SportyBetProvider(FootballProvider):
         self._index: dict[str, Any] | None = None
         self._index_at = 0.0
         self._build_lock = asyncio.Lock()
+        self._refresh_task: asyncio.Task[dict[str, Any]] | None = None
 
     async def get_event_index(self, *, force: bool = False) -> dict[str, Any]:
         now = asyncio.get_event_loop().time()
@@ -336,20 +343,59 @@ class SportyBetProvider(FootballProvider):
         if not force and self._index is None:
             store = self.snapshot_store or SportyBetScheduleStore()
             snapshot = await store.load()
-            if snapshot is not None:
+            age = self._snapshot_age(snapshot) if snapshot is not None else None
+            if snapshot is not None and age is not None and age <= INDEX_MAX_AGE_SECONDS and snapshot.get("events"):
                 self._index = snapshot
-                self._index_at = now
-                return snapshot
-        async with self._build_lock:
-            now = asyncio.get_event_loop().time()
-            if not force and self._index is not None and now - self._index_at < INDEX_TTL_SECONDS:
+                self._index_at = now - age
+
+        if self._refresh_task is not None and not self._refresh_task.done():
+            if self._index is not None and not force:
                 return self._index
+            return await self._refresh_task
+
+        self._refresh_task = asyncio.create_task(self._refresh_index())
+        if self._index is not None and not force:
+            # Match WinFullTime's stale-while-revalidate behavior. Code
+            # generation can immediately match against the last good schedule
+            # while a fresh scrape runs in the background.
+            self._refresh_task.add_done_callback(self._log_background_refresh)
+            return self._index
+        return await self._refresh_task
+
+    @staticmethod
+    def _snapshot_age(snapshot: dict[str, Any]) -> float | None:
+        try:
+            fetched_at = datetime.fromisoformat(str(snapshot["fetched_at"]).replace("Z", "+00:00"))
+            if fetched_at.tzinfo is None:
+                fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (datetime.now(timezone.utc) - fetched_at.astimezone(timezone.utc)).total_seconds())
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _log_background_refresh(self, task: asyncio.Task[dict[str, Any]]) -> None:
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.warning("sportybet_background_refresh_failed", error=str(exc))
+
+    async def _refresh_index(self) -> dict[str, Any]:
+        async with self._build_lock:
             index = await self._build_index()
+            if not index.get("events"):
+                raise ProviderError("SportyBet returned no scheduled events; retaining the last good schedule")
             self._index = index
             self._index_at = asyncio.get_event_loop().time()
             store = self.snapshot_store or SportyBetScheduleStore()
             await store.save(index)
             return index
+
+    async def close(self) -> None:
+        if self._refresh_task is not None and not self._refresh_task.done():
+            self._refresh_task.cancel()
+            await asyncio.gather(self._refresh_task, return_exceptions=True)
+        await self.http.close()
 
     async def _build_index(self) -> dict[str, Any]:
         events: list[dict[str, Any]] = []

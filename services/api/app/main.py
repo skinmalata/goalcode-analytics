@@ -13,6 +13,7 @@ from app.core.errors import AppError, app_error_handler, http_error_handler, pro
 from app.core.logging import configure_logging, get_logger
 from app.core.rate_limit import limiter
 from app.providers.base import ProviderError
+from app.providers.registry import close_shared_sportybet_provider, get_shared_sportybet_provider
 from app import models
 
 configure_logging(settings.log_level)
@@ -24,6 +25,13 @@ async def lifespan(_app: FastAPI):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
     scheduler_task = None
+    schedule_warm_task = None
+    if settings.football_data_provider == "sportybet":
+        schedule_provider = get_shared_sportybet_provider()
+        _app.state.sportybet_provider = schedule_provider
+        # Warm the resolver in the background so the API remains responsive
+        # while a cold process rebuilds its schedule cache.
+        schedule_warm_task = asyncio.create_task(schedule_provider.get_event_index())
     if settings.run_scheduler_inline:
         from workers.scheduler import run_scheduler
 
@@ -36,6 +44,10 @@ async def lifespan(_app: FastAPI):
             await scheduler_task
         except asyncio.CancelledError:
             pass
+    if schedule_warm_task is not None and not schedule_warm_task.done():
+        schedule_warm_task.cancel()
+        await asyncio.gather(schedule_warm_task, return_exceptions=True)
+    await close_shared_sportybet_provider()
 
 
 app = FastAPI(

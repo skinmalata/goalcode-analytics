@@ -18,7 +18,7 @@ from app.models.predictions import Prediction
 from app.models.results import PredictionResult
 from app.providers.basketball import BasketballProvider
 from app.providers.football_data_csv import FootballDataCsvProvider
-from app.providers.registry import get_default_provider
+from app.providers.registry import get_default_provider, get_shared_sportybet_provider
 from app.services.basketball_service import _naive_utc, pool_bounds, run_basketball_prediction_pipeline
 from app.services.ingestion_service import run_ingestion
 from app.services.prediction_service import run_prediction_pipeline
@@ -184,18 +184,21 @@ async def load_candidates(session: AsyncSession, guard: StrategyGuard) -> tuple[
 
 async def refresh_pool(session: AsyncSession, guard: StrategyGuard) -> list[str]:
     notes: list[str] = []
-    days = (guard.pool_hours_max // 24) + 1
-    start = datetime.now(timezone.utc).date()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     end = now + timedelta(hours=guard.pool_hours_max)
     provider = None
     try:
-        provider = get_default_provider()
-        async with provider.http.client:
-            for offset in range(days):
-                day = (start + timedelta(days=offset)).isoformat()
-                log = await run_ingestion(session, provider, date=day)
-                notes.append(f"football {day}: {log.status}")
+        shared_schedule = settings.football_data_provider == "sportybet"
+        provider = get_shared_sportybet_provider() if shared_schedule else get_default_provider()
+        if shared_schedule:
+            # The resolver owns a process-wide, persistent SportyBet schedule
+            # cache. Ingest its full index once, as WinFullTime does, instead of
+            # rescanning every league for each calendar day in the 48h window.
+            log = await run_ingestion(session, provider)
+        else:
+            async with provider.http.client:
+                log = await run_ingestion(session, provider)
+        notes.append(f"football schedule: {log.status}; {log.records_processed} records processed")
     except ValueError:
         notes.append("football provider credentials not configured; using stored fixtures")
     except Exception as exc:
@@ -224,10 +227,8 @@ async def refresh_pool(session: AsyncSession, guard: StrategyGuard) -> list[str]
             fallback = FootballDataCsvProvider()
             try:
                 async with fallback.http.client:
-                    for offset in range(days):
-                        day = (start + timedelta(days=offset)).isoformat()
-                        log = await run_ingestion(session, fallback, date=day)
-                        notes.append(f"football-data fallback {day}: {log.status}")
+                    log = await run_ingestion(session, fallback)
+                    notes.append(f"football-data fallback: {log.status}; {log.records_processed} records processed")
             except Exception as exc:
                 notes.append(f"football-data fallback failed: {type(exc).__name__}: {exc}")
 
