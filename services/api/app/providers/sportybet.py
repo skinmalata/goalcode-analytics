@@ -694,6 +694,16 @@ class SportyBetProvider(FootballProvider):
         async with self._build_lock:
             index = await self._build_index()
             if not index.get("events"):
+                if self._index and self._index.get("events"):
+                    logger.warning("sportybet_refresh_empty_retaining_memory", cached_events=len(self._index["events"]))
+                    return self._index
+                store = self.snapshot_store or SportyBetScheduleStore()
+                snapshot = await store.load()
+                if snapshot and snapshot.get("events"):
+                    logger.warning("sportybet_refresh_empty_restored_snapshot", cached_events=len(snapshot["events"]))
+                    self._index = snapshot
+                    self._index_at = 0.0
+                    return snapshot
                 raise ProviderError("SportyBet returned no scheduled events; retaining the last good schedule")
             self._index = index
             self._index_at = asyncio.get_event_loop().time()

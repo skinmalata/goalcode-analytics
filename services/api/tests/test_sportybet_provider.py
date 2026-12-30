@@ -295,3 +295,26 @@ async def test_provider_falls_back_to_html_when_json_fails():
     assert len(index["events"]) == 1
     assert index["events"][0]["event_id"] == "sr:match:72221546"
     await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_retains_snapshot_when_refresh_returns_no_events():
+    class SnapshotStore:
+        saved = False
+
+        async def load(self):
+            return {"fetched_at": "2026-12-29T00:00:00+00:00", "events": [{"event_id": "cached"}], "leagues": []}
+
+        async def save(self, _index):
+            self.saved = True
+
+    store = SnapshotStore()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html></html>")
+
+    provider = SportyBetProvider(transport=httpx.MockTransport(handler), snapshot_store=store)
+    index = await provider.get_event_index(force=True)
+    assert index["events"][0]["event_id"] == "cached"
+    assert store.saved is False
+    await provider.close()
