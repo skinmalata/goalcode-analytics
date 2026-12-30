@@ -704,7 +704,9 @@ class SportyBetProvider(FootballProvider):
                     self._index = snapshot
                     self._index_at = 0.0
                     return snapshot
-                raise ProviderError("SportyBet returned no scheduled events; retaining the last good schedule")
+                detail = "; ".join(index.get("build_errors") or [])
+                suffix = f" ({detail})" if detail else ""
+                raise ProviderError(f"SportyBet returned no scheduled events{suffix}")
             self._index = index
             self._index_at = asyncio.get_event_loop().time()
             store = self.snapshot_store or SportyBetScheduleStore()
@@ -800,6 +802,7 @@ class SportyBetProvider(FootballProvider):
                     headers=self._headers,
                     requests_per_minute=180,
                     timeout=20.0,
+                    max_retries=self.http.max_retries,
                     transport=self._transport,
                 )
             )
@@ -870,6 +873,7 @@ class SportyBetProvider(FootballProvider):
         }
 
     async def _build_index(self) -> dict[str, Any]:
+        errors: list[str] = []
         try:
             index = await self._build_index_from_json()
             if index.get("events"):
@@ -880,8 +884,10 @@ class SportyBetProvider(FootballProvider):
                     events=len(index["events"]),
                 )
                 return index
+            errors.append("json:empty")
             logger.warning("sportybet_json_index_empty")
         except Exception as exc:
+            errors.append(f"json:{type(exc).__name__}:{exc}")
             logger.warning("sportybet_json_index_failed", error=str(exc))
         index = await self._build_index_from_html()
         logger.info(
@@ -891,6 +897,8 @@ class SportyBetProvider(FootballProvider):
             events=len(index["events"]),
             league_failures=index.get("league_failures", 0),
         )
+        if not index.get("events") and errors:
+            index["build_errors"] = errors
         return index
 
     def _competitions(self, index: dict[str, Any]) -> list[dict[str, Any]]:
