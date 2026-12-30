@@ -545,21 +545,42 @@ class SportyBetScheduleStore:
     def _headers(self) -> dict[str, str]:
         return {"apikey": self.key, "Authorization": f"Bearer {self.key}"}
 
-    async def _ensure_bucket(self) -> None:
+    @staticmethod
+    def _storage_error_code(response: Any) -> str:
+        try:
+            body = response.json()
+        except Exception:
+            return ""
+        if isinstance(body, dict):
+            return str(body.get("statusCode") or body.get("code") or body.get("error") or "")
+        return ""
+
+    async def _ensure_bucket(self) -> bool:
         import httpx
 
         if self._client is None:
             self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
         try:
-            response = await self._client.post(
+            existing = await self._client.get(
+                f"/storage/v1/bucket/{self.bucket}",
+                headers=self._headers(),
+            )
+            if existing.status_code == 200:
+                return True
+            created = await self._client.post(
                 "/storage/v1/bucket",
                 json={"id": self.bucket, "name": self.bucket, "public": False},
                 headers=self._headers(),
             )
-            if response.status_code not in (200, 201, 400, 409):
-                logger.debug("sportybet_schedule_bucket_status", status=response.status_code, body=response.text[:160])
-        except Exception:
-            pass
+            if created.status_code in (200, 201):
+                return True
+            code = self._storage_error_code(created)
+            if created.status_code in (400, 409) and code in ("", "409", "Duplicate", "BucketAlreadyExists"):
+                return True
+            logger.warning("sportybet_schedule_bucket_failed", status=created.status_code, code=code, body=created.text[:160])
+        except Exception as exc:
+            logger.warning("sportybet_schedule_bucket_failed", error=str(exc))
+        return False
 
     def _load_local_seed(self) -> dict[str, Any] | None:
         seed = (getattr(settings, "sportybet_seed_file", "") or "").strip()
@@ -591,28 +612,38 @@ class SportyBetScheduleStore:
         return None
 
     async def load(self) -> dict[str, Any] | None:
+        remote_missing = False
         if self.enabled:
             import httpx
 
-            await self._ensure_bucket()
-            try:
-                if self._client is None:
-                    self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
-                response = await self._client.get(
-                    f"/storage/v1/object/{self.bucket}/{self.object_path}",
-                    headers=self._headers(),
-                )
-                if response.status_code == 200:
-                    data = response.json()
-                    if isinstance(data, dict) and isinstance(data.get("events"), list):
-                        return data
-                elif response.status_code not in (400, 404):
-                    logger.warning("sportybet_snapshot_load_status", status=response.status_code, body=response.text[:120])
-            except Exception as exc:
-                logger.warning("sportybet_snapshot_load_failed", error=str(exc))
+            if await self._ensure_bucket():
+                try:
+                    if self._client is None:
+                        self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
+                    response = await self._client.get(
+                        f"/storage/v1/object/{self.bucket}/{self.object_path}",
+                        headers=self._headers(),
+                    )
+                    if response.status_code == 200:
+                        data = response.json()
+                        if isinstance(data, dict) and isinstance(data.get("events"), list):
+                            return data
+                        logger.warning("sportybet_snapshot_invalid_payload")
+                    elif response.status_code in (400, 404):
+                        code = self._storage_error_code(response)
+                        if code in ("", "404", "NoSuchKey", "not_found"):
+                            remote_missing = True
+                        else:
+                            logger.warning("sportybet_snapshot_load_status", status=response.status_code, code=code, body=response.text[:120])
+                    else:
+                        logger.warning("sportybet_snapshot_load_status", status=response.status_code, body=response.text[:120])
+                except Exception as exc:
+                    logger.warning("sportybet_snapshot_load_failed", error=str(exc))
         local = self._load_local_seed()
         if local and local.get("events"):
             logger.info("sportybet_seed_loaded", events=len(local["events"]))
+            if remote_missing:
+                await self.save({key: value for key, value in local.items() if key != "_seed"})
             return local
         return None
 
@@ -621,7 +652,8 @@ class SportyBetScheduleStore:
             return
         import httpx
 
-        await self._ensure_bucket()
+        if not await self._ensure_bucket():
+            return
         try:
             response = await self._client.post(
                 f"/storage/v1/object/{self.bucket}/{self.object_path}",
@@ -629,7 +661,12 @@ class SportyBetScheduleStore:
                 headers={**self._headers(), "Content-Type": "application/json", "x-upsert": "true"},
             )
             if response.status_code >= 400:
-                logger.warning("sportybet_snapshot_save_failed", status=response.status_code)
+                logger.warning(
+                    "sportybet_snapshot_save_failed",
+                    status=response.status_code,
+                    code=self._storage_error_code(response),
+                    body=response.text[:120],
+                )
         except Exception as exc:
             logger.warning("sportybet_snapshot_save_failed", error=str(exc))
 

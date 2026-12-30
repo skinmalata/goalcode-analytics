@@ -318,3 +318,100 @@ async def test_provider_retains_snapshot_when_refresh_returns_no_events():
     assert index["events"][0]["event_id"] == "cached"
     assert store.saved is False
     await provider.close()
+
+
+def _configure_store(monkeypatch, handler):
+    import json
+    import tempfile
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from app.core.config import settings
+    from app.providers.sportybet import SportyBetScheduleStore
+
+    temp_dir = tempfile.TemporaryDirectory()
+    seed = Path(temp_dir.name) / "seed.json"
+    seed.write_text(
+        json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": [], "events": [{"event_id": "seeded"}]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "supabase_url", "https://example.supabase.co")
+    monkeypatch.setattr(settings, "supabase_service_role_key", "sb_secret_test")
+    monkeypatch.setattr(settings, "sportybet_seed_file", str(seed))
+    store = SportyBetScheduleStore()
+    store._client = httpx.AsyncClient(base_url=store.url, transport=httpx.MockTransport(handler))
+    return store, temp_dir
+
+
+@pytest.mark.asyncio
+async def test_schedule_store_seeds_supabase_when_object_missing_400(monkeypatch):
+    uploaded = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/storage/v1/bucket/sportybet-schedule-cache":
+            return httpx.Response(200, json={"id": "sportybet-schedule-cache"})
+        if request.method == "GET" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            return httpx.Response(400, content=b"")
+        if request.method == "POST" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            uploaded.append(request.content)
+            return httpx.Response(200, json={"Key": "sportybet-schedule-cache/upcoming/index.json"})
+        return httpx.Response(404)
+
+    store, temp_dir = _configure_store(monkeypatch, handler)
+    try:
+        result = await store.load()
+    finally:
+        await store._client.aclose()
+        temp_dir.cleanup()
+    assert result["events"][0]["event_id"] == "seeded"
+    assert len(uploaded) == 1
+
+
+@pytest.mark.asyncio
+async def test_schedule_store_loads_existing_object_when_bucket_create_reports_duplicate(monkeypatch):
+    uploaded = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/storage/v1/bucket/sportybet-schedule-cache":
+            return httpx.Response(400, json={"statusCode": "404", "error": "not_found"})
+        if request.method == "POST" and request.url.path == "/storage/v1/bucket":
+            return httpx.Response(400, json={"statusCode": "409", "error": "Duplicate", "message": "The resource already exists"})
+        if request.method == "GET" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            return httpx.Response(200, json={"fetched_at": "2026-12-30T00:00:00+00:00", "events": [{"event_id": "remote"}]})
+        if request.method == "POST" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            uploaded.append(request.content)
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    store, temp_dir = _configure_store(monkeypatch, handler)
+    try:
+        result = await store.load()
+    finally:
+        await store._client.aclose()
+        temp_dir.cleanup()
+    assert result["events"][0]["event_id"] == "remote"
+    assert uploaded == []
+
+
+@pytest.mark.asyncio
+async def test_schedule_store_does_not_seed_when_storage_denies_access(monkeypatch):
+    uploaded = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/storage/v1/bucket/sportybet-schedule-cache":
+            return httpx.Response(200, json={"id": "sportybet-schedule-cache"})
+        if request.method == "GET" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            return httpx.Response(400, json={"statusCode": "403", "error": "AccessDenied"})
+        if request.method == "POST" and request.url.path == "/storage/v1/object/sportybet-schedule-cache/upcoming/index.json":
+            uploaded.append(request.content)
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    store, temp_dir = _configure_store(monkeypatch, handler)
+    try:
+        result = await store.load()
+    finally:
+        await store._client.aclose()
+        temp_dir.cleanup()
+    assert result["events"][0]["event_id"] == "seeded"
+    assert uploaded == []
