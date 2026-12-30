@@ -10,6 +10,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+import app.services.booking_codes_service as booking_codes_module
 from app.core.database import SessionLocal
 from app.models.football import Fixture, Team
 from app.models.predictions import ModelVersion, Prediction, PredictionRun
@@ -96,6 +97,52 @@ async def test_sportybet_booking_code_does_not_replay_accepted_202_to_mobile_ori
 
     assert len(seen) == 1
     assert seen[0].url.host == "www.sportybet.com"
+
+
+@pytest.mark.asyncio
+async def test_sportybet_booking_code_uses_node_axios_bridge(monkeypatch):
+    seen = {}
+
+    class FakeProcess:
+        returncode = 0
+
+        async def communicate(self, body):
+            seen["body"] = json.loads(body)
+            return json.dumps({"status": 200, "data": CREATE_PAYLOAD}).encode(), b""
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        seen["args"] = args
+        return FakeProcess()
+
+    monkeypatch.setattr(booking_codes_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    client = SportyBetBookingClient()
+    selections = [{"eventId": "sr:match:72221546", "marketId": "1", "specifier": None, "outcomeId": "1"}]
+    async with client.http.client:
+        created = await client.create_code(selections)
+
+    assert created["code"] == "KA6J7J"
+    assert seen["args"][0].lower().endswith(("node", "node.exe"))
+    assert seen["body"]["url"] == "https://www.sportybet.com/api/ng/orders/share"
+    assert seen["body"]["payload"] == {"selections": selections}
+    assert seen["body"]["headers"]["Current-Country"] == "NG"
+
+
+@pytest.mark.asyncio
+async def test_node_axios_share_bridge_treats_202_as_not_minted(monkeypatch):
+    class FakeProcess:
+        returncode = 0
+
+        async def communicate(self, _body):
+            return json.dumps({"status": 202, "data": ""}).encode(), b""
+
+    async def fake_create_subprocess_exec(*_args, **_kwargs):
+        return FakeProcess()
+
+    monkeypatch.setattr(booking_codes_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    client = SportyBetBookingClient()
+    async with client.http.client:
+        with pytest.raises(RuntimeError, match="HTTP 202"):
+            await client.create_code([{"eventId": "sr:match:1", "marketId": "1", "outcomeId": "1"}])
 
 
 @pytest.mark.asyncio

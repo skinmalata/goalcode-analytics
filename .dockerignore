@@ -1,0 +1,11 @@
+.git
+node_modules
+**/node_modules
+**/.python
+**/.venv
+**/.deps
+**/__pycache__
+**/.pytest_cache
+.next
+out
+coverage

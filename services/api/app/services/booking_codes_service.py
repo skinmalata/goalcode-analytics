@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import math
 import re
+import shutil
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -376,7 +380,9 @@ class SportyBetBookingClient:
             client = self.http if origin == self.http.base_url else self._client_for(origin, self._headers)
             try:
                 if method == "post":
-                    return await client.post_json(path, payload or {})
+                    if self._transport is not None:
+                        return await client.post_json(path, payload or {})
+                    return await self._post_with_node(origin, path, payload or {})
                 return await client.request_json(path)
             except ProviderAcceptedError:
                 # SportyBet's 202 is not a completed booking-code response.
@@ -390,6 +396,55 @@ class SportyBetBookingClient:
                 if client is not self.http:
                     await client.close()
         raise last_error or ProviderError("SportyBet could not complete the booking request")
+
+    async def _post_with_node(self, origin: str, path: str, payload: dict[str, Any]) -> Any:
+        """Use the same Node/Axios request stack as WinFullTime for share creation."""
+        node = shutil.which("node")
+        script = Path(__file__).resolve().parents[2] / "sportybet_share.js"
+        if not node or not script.is_file():
+            raise ProviderError("Node/Axios SportyBet share transport is unavailable")
+
+        process = await asyncio.create_subprocess_exec(
+            node,
+            str(script),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        body = json.dumps({
+            "url": f"{origin}{path}",
+            "payload": payload,
+            "headers": self._headers | {
+                "Origin": origin,
+                "Referer": f"{origin}/{self.region}/sport/soccer",
+            },
+        }).encode("utf-8")
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(body), timeout=25)
+        except TimeoutError as exc:
+            process.kill()
+            await process.wait()
+            raise ProviderError("SportyBet share request timed out") from exc
+        if process.returncode != 0:
+            detail = stderr.decode("utf-8", errors="replace")[:240].strip()
+            raise ProviderError(f"SportyBet Node/Axios request failed: {detail or 'unknown error'}")
+        try:
+            response = json.loads(stdout)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ProviderError("SportyBet Node/Axios returned an invalid response") from exc
+
+        status = int(response.get("status") or 0)
+        if status == 202:
+            raise ProviderAcceptedError(f"Provider accepted request but did not complete it (HTTP 202) for {path}")
+        if status == 429:
+            raise ProviderError("Provider rate limit exceeded")
+        if status == 403:
+            raise ProviderError(f"Provider blocked request 403 for {path}")
+        if status >= 500:
+            raise ProviderError(f"Provider server error {status}")
+        if status >= 400 or status < 200:
+            raise ProviderError(f"Provider client error {status} for {path}")
+        return response.get("data")
 
     async def create_code(self, selections: list[dict[str, Any]]) -> dict[str, Any]:
         if not selections:
