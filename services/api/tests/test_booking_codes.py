@@ -221,13 +221,14 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
         extra_fixture = Fixture(
             id=str(uuid4()), provider_id=ids["provider"], external_id="upcoming-3",
             competition_id=ids["competition"], home_team_id=teams["Liverpool"], away_team_id=teams["Everton"],
-            kickoff_at=kickoff + timedelta(hours=6), status="scheduled", statistics_last_synced_at=now,
+            kickoff_at=kickoff + timedelta(hours=3), status="scheduled", statistics_last_synced_at=now,
         )
         session.add(extra_fixture)
+        await session.flush()
         fixtures = (await session.execute(select(Fixture).where(Fixture.status == "scheduled"))).scalars().all()
         by_home = {str(fixture.home_team_id): fixture for fixture in fixtures}
         for team_name, market, selection in (
-            ("Arsenal", "TEAM_TO_SCORE_HOME", "YES"),
+            ("Arsenal", "1X2_HOME", "HOME"),
             ("Chelsea", "DOUBLE_CHANCE_HOME_DRAW", "HOME_DRAW"),
             ("Liverpool", "1X2_HOME", "HOME"),
         ):
