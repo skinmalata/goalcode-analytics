@@ -21,6 +21,7 @@ from app.providers.base import ProviderError
 from app.providers.http_client import ProviderAcceptedError
 from app.providers.http_client import ResilientHttpClient
 from app.providers.sportybet import SportyBetProvider
+from app.services.selection_verification import IndependentSelectionVerifier
 
 logger = get_logger("services.booking_codes")
 
@@ -917,6 +918,7 @@ async def create_code_from_pool(
     max_legs: int = 6,
     provider: Any = None,
     client: SportyBetBookingClient | None = None,
+    verifier: Any = None,
 ) -> dict[str, Any]:
     if not 2 <= max_legs <= 10:
         raise ValueError("Choose between 2 and 10 matches")
@@ -1001,8 +1003,42 @@ async def create_code_from_pool(
         if owns_provider:
             await provider.http.close()
 
+    logger.info("independent_verification_started", candidates=len(candidates))
+    owns_verifier = verifier is None
+    verifier = verifier or IndependentSelectionVerifier()
+    verification_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    verified_candidates: list[dict[str, Any]] = []
+    try:
+        for item in candidates:
+            key = (item["home"], item["away"], item["market"], item["selection"])
+            if key not in verification_cache:
+                verification = await verifier.verify(
+                    home=item["home"],
+                    away=item["away"],
+                    market=item["market"],
+                    selection=item["selection"],
+                )
+                verification_cache[key] = verification.as_dict() if hasattr(verification, "as_dict") else dict(verification)
+            details = verification_cache[key]
+            if not details.get("verified"):
+                logger.info(
+                    "independent_verification_rejected",
+                    home=item["home"],
+                    away=item["away"],
+                    market=item["market"],
+                    selection=item["selection"],
+                    reason=details.get("reason"),
+                )
+                continue
+            item["independent_verification"] = details
+            verified_candidates.append(item)
+    finally:
+        if owns_verifier:
+            await verifier.close()
+    candidates = verified_candidates
+
     if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
-        raise ValueError("Fewer than two pool selections currently match SportyBet fixtures and markets")
+        raise ValueError("Fewer than two pool selections match SportyBet fixtures and pass independent verification")
 
     options: list[tuple[float, list[dict[str, Any]], float]] = []
     seen_combos: set[tuple[str, ...]] = set()
@@ -1059,6 +1095,7 @@ async def create_code_from_pool(
             "selection": item["selection"],
             "odds": item["odds"],
             "evidence_sources": item["evidence_sources"],
+            "independent_verification": item.get("independent_verification"),
         }
         for item in chosen
     ]

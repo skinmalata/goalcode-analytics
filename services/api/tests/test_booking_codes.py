@@ -218,6 +218,7 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     kickoff = now + timedelta(hours=6)
     day = kickoff.date().isoformat()
+    day_later = (kickoff + timedelta(hours=3)).date().isoformat()
     index = {
         "events": [
             {
@@ -227,13 +228,13 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
                 "markets": {},
             },
             {
-                "event_id": "sr:match:102", "date": day, "sport": "football",
+                "event_id": "sr:match:102", "date": day_later, "sport": "football",
                 "home": "Chelsea", "away": "Everton", "league": "England - Premier League",
                 "odds": {"1": 2.15, "X": 3.20, "2": 3.50}, "totals": {}, "outcomes": [],
                 "markets": {},
             },
             {
-                "event_id": "sr:match:103", "date": day, "sport": "football",
+                "event_id": "sr:match:103", "date": day_later, "sport": "football",
                 "home": "Liverpool", "away": "Everton", "league": "England - Premier League",
                 "odds": {"1": 1.90, "X": 3.50, "2": 4.10}, "totals": {}, "outcomes": [],
                 "markets": {},
@@ -259,6 +260,10 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
             if len(attempts) == 1:
                 raise ValueError("SportyBet rejected the selections: invalid")
             return {"code": "HEALED1", "selections": selections}
+
+    class FakeVerifier:
+        async def verify(self, *, home, away, market, selection):
+            return SimpleNamespace(as_dict=lambda: {"verified": True, "reason": "Fake verified"})
 
     async with SessionLocal() as session:
         model = ModelVersion(id=str(uuid4()), name="Test", version="test-pool-1", algorithm="poisson", is_active=True, config={})
@@ -289,7 +294,10 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
                 confidence_label="high", confidence_score=0.72, is_published=False,
             ))
         await session.commit()
-        result = await create_code_from_pool(session, target_odds=3.5, max_legs=4, provider=FakeProvider(), client=FakeBookingClient())
+        result = await create_code_from_pool(
+            session, target_odds=3.5, max_legs=4,
+            provider=FakeProvider(), client=FakeBookingClient(), verifier=FakeVerifier(),
+        )
 
     assert result["code"] == "HEALED1"
     assert result["resolved_count"] >= 2
@@ -297,3 +305,4 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
     assert set(attempts[0]) != set(attempts[1])
     assert result["combined_odds"] >= 1.5
     assert all(item["evidence_sources"] == ["h2h", "recent_form"] for item in result["matches"])
+    assert all(item["independent_verification"]["verified"] for item in result["matches"])
