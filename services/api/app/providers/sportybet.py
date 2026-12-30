@@ -683,6 +683,7 @@ class SportyBetProvider(FootballProvider):
         self._detail_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._build_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[dict[str, Any]] | None = None
+        self._blocked_until = 0.0
 
     async def get_event_index(self, *, force: bool = False) -> dict[str, Any]:
         now = asyncio.get_event_loop().time()
@@ -913,10 +914,15 @@ class SportyBetProvider(FootballProvider):
         }
 
     async def _build_index(self) -> dict[str, Any]:
+        now = asyncio.get_event_loop().time()
+        if now < self._blocked_until:
+            logger.warning("sportybet_refresh_skipped_waf_cooldown", remaining=round(self._blocked_until - now))
+            return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": [], "events": [], "build_errors": ["waf:cooldown"]}
         errors: list[str] = []
         try:
             index = await self._build_index_from_json()
             if index.get("events"):
+                self._blocked_until = 0.0
                 logger.info(
                     "sportybet_index_built",
                     source="json",
@@ -929,6 +935,9 @@ class SportyBetProvider(FootballProvider):
         except Exception as exc:
             errors.append(f"json:{type(exc).__name__}:{exc}")
             logger.warning("sportybet_json_index_failed", error=str(exc))
+        if any("202" in err for err in errors):
+            self._blocked_until = asyncio.get_event_loop().time() + 300.0
+            return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": [], "events": [], "build_errors": errors}
         index = await self._build_index_from_html()
         logger.info(
             "sportybet_index_built",
@@ -939,6 +948,8 @@ class SportyBetProvider(FootballProvider):
         )
         if not index.get("events") and errors:
             index["build_errors"] = errors
+        if any("202" in err for err in index.get("build_errors", [])):
+            self._blocked_until = asyncio.get_event_loop().time() + 300.0
         return index
 
     def _competitions(self, index: dict[str, Any]) -> list[dict[str, Any]]:

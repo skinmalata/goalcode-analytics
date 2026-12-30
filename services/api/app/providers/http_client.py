@@ -116,6 +116,11 @@ class ResilientHttpClient:
                     raise ProviderError("Provider rate limit exceeded")
                 await asyncio.sleep(min(retry_after, 60.0))
                 continue
+            if response.status_code in (202, 403):
+                if attempt >= self.max_retries:
+                    raise ProviderError(f"Provider blocked request {response.status_code} for {path}")
+                await asyncio.sleep(2 ** attempt)
+                continue
             if response.status_code >= 500:
                 if attempt >= self.max_retries:
                     raise ProviderError(f"Provider server error {response.status_code}")

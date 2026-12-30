@@ -61,6 +61,26 @@ async def test_sportybet_booking_code_mint_and_decode():
 
 
 @pytest.mark.asyncio
+async def test_sportybet_booking_code_falls_back_to_mobile_origin_when_blocked():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if str(request.url.host) == "www.sportybet.com":
+            return httpx.Response(202, text="")
+        return httpx.Response(200, json=CREATE_PAYLOAD)
+
+    client = SportyBetBookingClient(transport=httpx.MockTransport(handler))
+    selections = [{"eventId": "sr:match:72221546", "marketId": "1", "outcomeId": "1"}]
+    async with client.http.client:
+        created = await client.create_code(selections)
+
+    assert created["code"] == "KA6J7J"
+    assert seen[0].url.host == "www.sportybet.com"
+    assert any(request.url.host == "mobile.sportybet.com" for request in seen)
+
+
+@pytest.mark.asyncio
 async def test_sportybet_booking_code_rejects_failed_provider_response():
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"bizCode": 5000, "message": "Selection unavailable"})

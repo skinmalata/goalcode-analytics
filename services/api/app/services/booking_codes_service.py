@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.models import Competition, Fixture, Prediction, PredictionEvaluation, StrategyPick, StrategyRun, Team
 from app.models.accumulators import Accumulator, AccumulatorLeg
+from app.providers.base import ProviderError
 from app.providers.http_client import ResilientHttpClient
 from app.providers.sportybet import SportyBetProvider
 
@@ -341,29 +342,54 @@ class SportyBetBookingClient:
     def __init__(self, region: str | None = None, *, base_url: str | None = None, transport: Any = None) -> None:
         self.region = (region or settings.sportybet_region).lower()
         origin = (base_url or settings.sportybet_api_base_url).rstrip("/")
-        self.http = ResilientHttpClient(
+        self._origins = [origin]
+        alt = "https://mobile.sportybet.com"
+        if alt not in self._origins:
+            self._origins.append(alt)
+        self._transport = transport
+        self._headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Current-Country": self.region.upper(),
+            "Origin": origin,
+            "Referer": f"{origin}/{self.region}/sport/soccer",
+        }
+        self.http = self._client_for(origin, self._headers)
+
+    def _client_for(self, origin: str, headers: dict[str, str]) -> ResilientHttpClient:
+        return ResilientHttpClient(
             origin,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                ),
-                "Accept": "application/json, text/javascript, */*; q=0.01",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Current-Country": self.region.upper(),
-                "Origin": origin,
-                "Referer": f"{origin}/{self.region}/sport/soccer",
-            },
+            headers={**headers, "Origin": origin, "Referer": f"{origin}/{self.region}/sport/soccer"},
             requests_per_minute=120,
             timeout=20.0,
-            transport=transport,
+            transport=self._transport,
         )
+
+    async def _with_origins(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        last_error: Exception | None = None
+        for origin in self._origins:
+            client = self.http if origin == self.http.base_url else self._client_for(origin, self._headers)
+            try:
+                if method == "post":
+                    return await client.post_json(path, payload or {})
+                return await client.request_json(path)
+            except Exception as exc:
+                last_error = exc
+                logger.warning("sportybet_booking_origin_failed", origin=origin, path=path, error=str(exc))
+            finally:
+                if client is not self.http:
+                    await client.close()
+        raise last_error or ProviderError("SportyBet could not complete the booking request")
 
     async def create_code(self, selections: list[dict[str, Any]]) -> dict[str, Any]:
         if not selections:
             raise ValueError("Cannot create a SportyBet code without resolved selections")
         path = f"/api/{self.region}/orders/share"
-        data = await self.http.post_json(path, {"selections": selections})
+        data = await self._with_origins("post", path, {"selections": selections})
         if not isinstance(data, dict):
             raise ValueError("SportyBet returned an invalid booking-code response")
         inner_message = str(data.get("innerMsg") or "").strip().lower()
@@ -387,7 +413,10 @@ class SportyBetBookingClient:
         if not re.fullmatch(r"[A-Z0-9]{4,20}", clean):
             raise ValueError("Invalid SportyBet code format")
         path = f"/api/{self.region}/orders/share/{clean}"
-        return await self.http.request_json(path)
+        return await self._with_origins("get", path)
+
+    async def close(self) -> None:
+        await self.http.close()
 
 
 def _selection_price(event: dict[str, Any], selection: dict[str, Any]) -> float | None:
