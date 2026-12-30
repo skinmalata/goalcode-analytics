@@ -54,3 +54,11 @@ services:
         value: "true"
       - key: PUBLIC_BUILDER_ONLY
         value: "true"
+      - key: SPORTYBET_REGION
+        value: ng
+      - key: SPORTYBET_API_BASE_URL
+        value: https://www.sportybet.com
+      - key: SPORTYBET_SCHEDULE_CACHE_BUCKET
+        value: sportybet-schedule-cache
+      - key: SPORTYBET_SCHEDULE_CACHE_OBJECT
+        value: upcoming/index.json
