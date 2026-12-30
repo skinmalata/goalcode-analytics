@@ -67,7 +67,7 @@ async def test_sportybet_booking_code_falls_back_to_mobile_origin_when_blocked()
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if str(request.url.host) == "www.sportybet.com":
-            return httpx.Response(202, text="")
+            return httpx.Response(403, text="")
         return httpx.Response(200, json=CREATE_PAYLOAD)
 
     client = SportyBetBookingClient(transport=httpx.MockTransport(handler))
@@ -78,6 +78,24 @@ async def test_sportybet_booking_code_falls_back_to_mobile_origin_when_blocked()
     assert created["code"] == "KA6J7J"
     assert seen[0].url.host == "www.sportybet.com"
     assert any(request.url.host == "mobile.sportybet.com" for request in seen)
+
+
+@pytest.mark.asyncio
+async def test_sportybet_booking_code_does_not_replay_accepted_202_to_mobile_origin():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(202, text="")
+
+    client = SportyBetBookingClient(transport=httpx.MockTransport(handler))
+    selections = [{"eventId": "sr:match:72221546", "marketId": "1", "outcomeId": "1"}]
+    async with client.http.client:
+        with pytest.raises(RuntimeError, match="accepted request but did not complete it"):
+            await client.create_code(selections)
+
+    assert len(seen) == 1
+    assert seen[0].url.host == "www.sportybet.com"
 
 
 @pytest.mark.asyncio

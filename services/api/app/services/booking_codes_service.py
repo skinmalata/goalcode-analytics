@@ -14,6 +14,7 @@ from app.core.logging import get_logger
 from app.models import Competition, Fixture, Prediction, PredictionEvaluation, StrategyPick, StrategyRun, Team
 from app.models.accumulators import Accumulator, AccumulatorLeg
 from app.providers.base import ProviderError
+from app.providers.http_client import ProviderAcceptedError
 from app.providers.http_client import ResilientHttpClient
 from app.providers.sportybet import SportyBetProvider
 
@@ -377,6 +378,11 @@ class SportyBetBookingClient:
                 if method == "post":
                     return await client.post_json(path, payload or {})
                 return await client.request_json(path)
+            except ProviderAcceptedError:
+                # SportyBet's 202 is not a completed booking-code response.
+                # Do not replay the same slip at another origin; allow the
+                # caller's combination healing to try a different selection set.
+                raise
             except Exception as exc:
                 last_error = exc
                 logger.warning("sportybet_booking_origin_failed", origin=origin, path=path, error=str(exc))

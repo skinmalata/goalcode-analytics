@@ -11,6 +11,12 @@ from app.providers.base import ProviderError
 logger = get_logger("providers.http")
 
 
+class ProviderAcceptedError(ProviderError):
+    """The provider accepted a request but did not complete it synchronously."""
+
+    status_code = 202
+
+
 class ResilientHttpClient:
     def __init__(
         self,
@@ -116,7 +122,9 @@ class ResilientHttpClient:
                     raise ProviderError("Provider rate limit exceeded")
                 await asyncio.sleep(min(retry_after, 60.0))
                 continue
-            if response.status_code in (202, 403):
+            if response.status_code == 202:
+                raise ProviderAcceptedError(f"Provider accepted request but did not complete it (HTTP 202) for {path}")
+            if response.status_code == 403:
                 if attempt >= self.max_retries:
                     raise ProviderError(f"Provider blocked request {response.status_code} for {path}")
                 await asyncio.sleep(2 ** attempt)
