@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     sportybet_api_base_url: str = "https://www.sportybet.com"
     sportybet_schedule_cache_bucket: str = "sportybet-schedule-cache"
     sportybet_schedule_cache_object: str = "upcoming/index.json"
+    sportybet_seed_file: str = "data/sportybet-upcoming-index.json"
     history_csv_base_url: str = "https://www.football-data.co.uk"
     history_csv_leagues: str = "E0,E1,D1,I1,SP1,F1"
     # Empty means the current football season plus the prior season. This avoids

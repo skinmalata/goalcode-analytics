@@ -551,31 +551,69 @@ class SportyBetScheduleStore:
         if self._client is None:
             self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
         try:
-            await self._client.post(
+            response = await self._client.post(
                 "/storage/v1/bucket",
-                json={"id": self.bucket, "public": False},
+                json={"id": self.bucket, "name": self.bucket, "public": False},
                 headers=self._headers(),
             )
+            if response.status_code not in (200, 201, 400, 409):
+                logger.debug("sportybet_schedule_bucket_status", status=response.status_code, body=response.text[:160])
         except Exception:
             pass
 
-    async def load(self) -> dict[str, Any] | None:
-        if not self.enabled:
+    def _load_local_seed(self) -> dict[str, Any] | None:
+        seed = (getattr(settings, "sportybet_seed_file", "") or "").strip()
+        if not seed:
             return None
-        import httpx
+        from pathlib import Path
 
-        await self._ensure_bucket()
+        raw = Path(seed)
+        candidates = [raw]
+        if not raw.is_absolute():
+            root = Path(__file__).resolve().parents[4]
+            candidates.extend([
+                Path.cwd() / raw,
+                root / raw,
+                Path(__file__).resolve().parents[3] / raw,
+                Path("/app") / raw,
+            ])
+        path = next((p for p in candidates if p.exists()), None)
+        if path is None:
+            return None
         try:
-            response = await self._client.get(
-                f"/storage/v1/object/{self.bucket}/{self.object_path}",
-                headers=self._headers(),
-            )
-            if response.status_code == 200:
-                data = response.json()
-                if isinstance(data, dict) and isinstance(data.get("events"), list):
-                    return data
+            data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:
-            logger.warning("sportybet_snapshot_load_failed", error=str(exc))
+            logger.warning("sportybet_seed_load_failed", path=str(path), error=str(exc))
+            return None
+        if isinstance(data, dict) and isinstance(data.get("events"), list):
+            data["_seed"] = True
+            return data
+        return None
+
+    async def load(self) -> dict[str, Any] | None:
+        if self.enabled:
+            import httpx
+
+            await self._ensure_bucket()
+            try:
+                if self._client is None:
+                    self._client = httpx.AsyncClient(base_url=self.url, timeout=20.0)
+                response = await self._client.get(
+                    f"/storage/v1/object/{self.bucket}/{self.object_path}",
+                    headers=self._headers(),
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    if isinstance(data, dict) and isinstance(data.get("events"), list):
+                        return data
+                elif response.status_code not in (400, 404):
+                    logger.warning("sportybet_snapshot_load_status", status=response.status_code, body=response.text[:120])
+            except Exception as exc:
+                logger.warning("sportybet_snapshot_load_failed", error=str(exc))
+        local = self._load_local_seed()
+        if local and local.get("events"):
+            logger.info("sportybet_seed_loaded", events=len(local["events"]))
+            return local
         return None
 
     async def save(self, index: dict[str, Any]) -> None:
@@ -654,9 +692,11 @@ class SportyBetProvider(FootballProvider):
             store = self.snapshot_store or SportyBetScheduleStore()
             snapshot = await store.load()
             age = self._snapshot_age(snapshot) if snapshot is not None else None
-            if snapshot is not None and age is not None and age <= INDEX_MAX_AGE_SECONDS and snapshot.get("events"):
+            max_age = INDEX_MAX_AGE_SECONDS * 30 if snapshot and snapshot.get("_seed") else INDEX_MAX_AGE_SECONDS
+            if snapshot is not None and age is not None and age <= max_age and snapshot.get("events"):
                 self._index = snapshot
-                self._index_at = now - age
+                # Seed snapshots should trigger an immediate refresh attempt but remain usable.
+                self._index_at = (now - age) if not snapshot.get("_seed") else 0.0
 
         if self._refresh_task is not None and not self._refresh_task.done():
             if self._index is not None and not force:
