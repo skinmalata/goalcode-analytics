@@ -251,7 +251,11 @@ class IndependentSelectionVerifier:
         home_name = _canonical(home, known)
         away_name = _canonical(away, known)
         if not home_name or not away_name or home_name == away_name:
-            return VerificationResult(True, f"Independent data unavailable for {home} vs {away}; GoalCode H2H/recent-form evidence used", source="goalcode")
+            return VerificationResult(
+                True,
+                f"Independent football-data match unavailable for {home} vs {away}; using GoalCode H2H/recent-form evidence",
+                source="goalcode_evidence",
+            )
 
         home_recent: list[MatchScore] = []
         away_recent: list[MatchScore] = []

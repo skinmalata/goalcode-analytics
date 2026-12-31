@@ -109,7 +109,7 @@ async def test_independent_verification_falls_back_for_unmapped_team(monkeypatch
         await verifier.close()
     assert result.verified is True
     assert "unavailable" in result.reason.lower()
-    assert result.source == "goalcode"
+    assert result.source == "goalcode_evidence"
 
 
 @pytest.mark.asyncio
