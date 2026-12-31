@@ -1110,46 +1110,57 @@ async def create_code_from_pool(
                     "kickoff_at": fixture.kickoff_at.isoformat(),
                     "competition": competition_names.get(str(fixture.competition_id), event.get("competition", "")),
                 })
-        # Fallback: build directly from SportyBet upcoming events so the pool is not
-        # empty when DB prediction rows are missing/stale. Independent verification
-        # still gates every candidate.
-        if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
-            now_date = now.date().isoformat()
-            end_date = end.date().isoformat()
-            for event in index.get("events", []):
-                sport = event.get("sport")
-                if sport not in {"football", "basketball"}:
+        # Add SportyBet upcoming events across all available leagues so the pool is
+        # not limited to DB/top-league prediction rows. Independent verification still
+        # gates every candidate.
+        now_date = now.date().isoformat()
+        end_date = end.date().isoformat()
+        by_league: dict[str, list[dict[str, Any]]] = {}
+        for event in index.get("events", []):
+            sport = event.get("sport")
+            if sport not in {"football", "basketball"}:
+                continue
+            if sport == "basketball" and not include_basketball:
+                continue
+            event_id = str(event.get("event_id") or "")
+            if not event_id or event_id in matched_events:
+                continue
+            date_str = str(event.get("date") or "")
+            if not date_str or date_str < now_date or date_str > end_date:
+                continue
+            league = str(event.get("league") or event.get("competition") or "Other")
+            by_league.setdefault(league, []).append(event)
+        # Round-robin by league for broad coverage.
+        league_names = list(by_league.keys())
+        added = 0
+        basketball_added = 0
+        while league_names and added < 220:
+            next_round = []
+            for league in league_names:
+                bucket = by_league.get(league) or []
+                if not bucket:
                     continue
-                if sport == "basketball" and not include_basketball:
-                    continue
+                event = bucket.pop(0)
                 event_id = str(event.get("event_id") or "")
                 if not event_id or event_id in matched_events:
+                    if bucket:
+                        next_round.append(league)
                     continue
-                date_str = str(event.get("date") or "")
-                if not date_str or date_str < now_date or date_str > end_date:
-                    continue
+                sport = event.get("sport")
+                if sport == "basketball":
+                    if basketball_added >= 40:
+                        if bucket:
+                            next_round.append(league)
+                        continue
+                    basketball_added += 1
                 kickoff_at = str(event.get("kickoff_at") or "")
                 matched_events[event_id] = (event, None, event.get("competition") or event.get("league") or "", kickoff_at)
-                if len(matched_events) >= 80:
+                added += 1
+                if bucket:
+                    next_round.append(league)
+                if added >= 220:
                     break
-        if include_basketball:
-            now_date = now.date().isoformat()
-            end_date = end.date().isoformat()
-            basketball_added = 0
-            for event in index.get("events", []):
-                if event.get("sport") != "basketball":
-                    continue
-                event_id = str(event.get("event_id") or "")
-                if not event_id or event_id in matched_events:
-                    continue
-                date_str = str(event.get("date") or "")
-                if not date_str or date_str < now_date or date_str > end_date:
-                    continue
-                kickoff_at = str(event.get("kickoff_at") or "")
-                matched_events[event_id] = (event, None, event.get("league") or event.get("competition") or "", kickoff_at)
-                basketball_added += 1
-                if basketball_added >= 30:
-                    break
+            league_names = next_round
         preferred_markets = {"1X2_HOME","1X2_AWAY","DOUBLE_CHANCE_HOME_DRAW","DOUBLE_CHANCE_DRAW_AWAY","DNB_HOME","DNB_AWAY","BTTS_YES","BTTS_NO","OVER_1.5","OVER_2.5","UNDER_3.5","UNDER_4.5","TOTAL_CORNERS_OVER_8.5","TOTAL_CORNERS_OVER_9.5","TOTAL_CORNERS_UNDER_10.5","CARDS_OVER_3.5","CARDS_UNDER_5.5"}
         for event, _fixture, competition, kickoff_at in matched_events.values():
             sport = str(event.get("sport") or "football")
@@ -1193,6 +1204,25 @@ async def create_code_from_pool(
         basketball_candidates = [c for c in candidates if str((c.get("event") or {}).get("sport") or "football") == "basketball"]
         football_candidates.sort(key=rank)
         basketball_candidates.sort(key=rank)
+        # Keep league diversity in the football slice.
+        picked_football: list[dict[str, Any]] = []
+        seen_leagues: set[str] = set()
+        for c in football_candidates:
+            league = str((c.get("event") or {}).get("league") or (c.get("event") or {}).get("competition") or "")
+            if league and league in seen_leagues:
+                continue
+            picked_football.append(c)
+            if league:
+                seen_leagues.add(league)
+            if len(picked_football) >= 45:
+                break
+        for c in football_candidates:
+            if c in picked_football:
+                continue
+            picked_football.append(c)
+            if len(picked_football) >= 45:
+                break
+        football_candidates = picked_football
         basketball_quota = 15 if (include_basketball and basketball_candidates) else 0
         football_slots = max(0, 60 - basketball_quota)
         if len(football_candidates) < football_slots:

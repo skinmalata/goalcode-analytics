@@ -48,9 +48,9 @@ INDEX_TTL_SECONDS = 20 * 60
 INDEX_MAX_AGE_SECONDS = 24 * 60 * 60
 DETAIL_TTL_SECONDS = 5 * 60
 LEAGUE_CONCURRENCY = 4
-MAX_LEAGUES = 120
+MAX_LEAGUES = 400
 UPCOMING_PAGE_SIZE = 100
-MAX_UPCOMING_PAGES = 12
+MAX_UPCOMING_PAGES = 20
 UPCOMING_MARKET_IDS = "1,18,10,29,11,26,36,14"
 ALT_API_ORIGIN = "https://mobile.sportybet.com"
 
@@ -895,7 +895,7 @@ class SportyBetProvider(FootballProvider):
                 football_index = parse_upcoming_events(football_payload)
                 basketball_payload = None
                 try:
-                    basketball_payload = await self._fetch_upcoming_events(client, sport_id="sr:sport:2", timeline=72, max_pages=2)
+                    basketball_payload = await self._fetch_upcoming_events(client, sport_id="sr:sport:2", timeline=72, max_pages=4)
                 except Exception as exc:
                     logger.warning("sportybet_basketball_json_index_failed", origin=origin, error=str(exc))
                 basketball_index = parse_upcoming_events(basketball_payload) if basketball_payload else {"leagues": [], "events": []}
