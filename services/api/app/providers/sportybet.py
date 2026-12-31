@@ -928,13 +928,21 @@ class SportyBetProvider(FootballProvider):
             finally:
                 if client is not self.http:
                     await client.close()
+        if football_index and not basketball_index.get("events"):
+            try:
+                html_basketball = await self._build_index_from_html(sports=("basketball",))
+                html_events = [event for event in html_basketball.get("events") or [] if event.get("sport") == "basketball"]
+                if html_events:
+                    basketball_index = {"events": html_events, "leagues": html_basketball.get("leagues") or []}
+            except Exception as exc:
+                logger.warning("sportybet_basketball_html_index_failed", error=str(exc))
         events = (football_index.get("events") or []) + (basketball_index.get("events") or []) if football_index else []
         leagues = (football_index.get("leagues") or []) + (basketball_index.get("leagues") or []) if football_index else []
         if events:
             return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": leagues, "events": events}
         raise last_error or ProviderError("Upcoming-events feed unavailable")
 
-    async def _build_index_from_html(self) -> dict[str, Any]:
+    async def _build_index_from_html(self, *, sports: tuple[str, ...] | None = None) -> dict[str, Any]:
         events: list[dict[str, Any]] = []
         leagues: list[dict[str, Any]] = []
         semaphore = asyncio.Semaphore(LEAGUE_CONCURRENCY)
@@ -945,6 +953,8 @@ class SportyBetProvider(FootballProvider):
                 return await self.http.request_text(path)
 
         for sport, paths in LITE_PATHS.items():
+            if sports is not None and sport not in sports:
+                continue
             league_path = paths["league_list"].format(region=self.region)
             try:
                 league_html = await self.http.request_text(league_path)
