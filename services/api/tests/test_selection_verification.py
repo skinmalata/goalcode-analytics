@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -146,6 +147,13 @@ OPENFOOTBALL_MATCHES = [
     {"date": "2026-10-25", "team1": "SV Ried", "team2": "FC Kufstein", "score": {"ft": [2, 0], "ht": [1, 0]}},
     {"date": "2026-11-01", "team1": "FC Kufstein", "team2": "LASK", "score": {"ft": [3, 1], "ht": [2, 0]}},
 ]
+
+
+def test_openfootball_default_seasons_are_formatted(monkeypatch):
+    monkeypatch.setattr(settings, "openfootball_seasons", "")
+    seasons = IndependentSelectionVerifier._openfootball_seasons()
+    assert len(seasons) == 2
+    assert all(re.match(r"^\d{4}-\d{2}$", season) for season in seasons)
 
 
 @pytest.mark.asyncio

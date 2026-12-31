@@ -306,3 +306,57 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
     assert result["combined_odds"] >= 1.5
     assert all(item["evidence_sources"] == ["h2h", "recent_form"] for item in result["matches"])
     assert all(item["independent_verification"]["verified"] for item in result["matches"])
+
+
+@pytest.mark.asyncio
+async def test_create_code_from_pool_basketball_only_shuffle(client):
+    _ac, _ids = client
+    day = datetime.now(timezone.utc).date().isoformat()
+    events = []
+    for index in range(1, 6):
+        event_id = f"sr:match:b{index}"
+        events.append({
+            "event_id": event_id, "date": day, "sport": "basketball",
+            "home": f"Home {index}", "away": f"Away {index}", "league": "Basketball League",
+            "odds": {"1": 1.71, "2": 2.05},
+            "totals": {"170.5": {
+                "over": {"market_id": "2", "outcome_id": "1", "specifier": "total=170.5", "odds": 1.72},
+                "under": {"market_id": "2", "outcome_id": "2", "specifier": "total=170.5", "odds": 1.73},
+            }},
+            "markets": {"moneyline": {
+                "home": {"market_id": "1", "outcome_id": "1", "specifier": None},
+                "away": {"market_id": "1", "outcome_id": "2", "specifier": None},
+            }},
+            "outcomes": [
+                {"market_id": "1", "outcome_id": "1", "specifier": "", "odds": 1.71},
+                {"market_id": "1", "outcome_id": "2", "specifier": "", "odds": 2.05},
+                {"market_id": "2", "outcome_id": "1", "specifier": "total=170.5", "odds": 1.72},
+                {"market_id": "2", "outcome_id": "2", "specifier": "total=170.5", "odds": 1.73},
+            ],
+        })
+
+    class FakeProvider:
+        async def get_event_index(self, *, force=False):
+            return {"events": events}
+
+    class FakeBookingClient:
+        def __init__(self):
+            @asynccontextmanager
+            async def _noop():
+                yield
+            self.http = SimpleNamespace(client=_noop())
+
+        async def create_code(self, selections):
+            return {"code": "BASK1", "selections": selections}
+
+    async with SessionLocal() as session:
+        result = await create_code_from_pool(
+            session, target_odds=3.5, max_legs=4, sport="basketball",
+            include_basketball=True, shuffle=True, seed=77,
+            provider=FakeProvider(), client=FakeBookingClient(),
+        )
+
+    assert result["code"] == "BASK1"
+    assert len(result["matches"]) >= 2
+    assert all(item["sport"] == "basketball" for item in result["matches"])
+    assert all(item["independent_verification"]["source"] == "sportybet_market" for item in result["matches"])

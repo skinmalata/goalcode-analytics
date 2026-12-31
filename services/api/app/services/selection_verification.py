@@ -232,7 +232,7 @@ class IndependentSelectionVerifier:
             return configured
         now = time.gmtime()
         start = now.tm_year if now.tm_mon >= 8 else now.tm_year - 1
-        return [f"{start}-{str((start + 1) % 100):02d}", f"{start - 1}-{str(start % 100):02d}"]
+        return [f"{start}-{(start + 1) % 100:02d}", f"{start - 1}-{start % 100:02d}"]
 
     @staticmethod
     def _openfootball_date(value: str) -> tuple[int, int, int]:

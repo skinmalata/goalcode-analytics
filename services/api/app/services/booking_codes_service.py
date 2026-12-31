@@ -1329,7 +1329,7 @@ async def create_code_from_pool(
         logger.warning("independent_verification_empty", verified=len(candidates), cache=len(verification_cache))
         raise ValueError(
             "No independently verified selections are available right now. "
-            "Try again shortly or use Shuffle after the next pool refresh (only matches passing football-data recent-form/H2H checks are minted)."
+            "Try again shortly or use Shuffle after the next pool refresh (only matches passing independent recent-form/H2H or live SportyBet market checks are minted)."
         )
 
     options: list[tuple[float, list[dict[str, Any]], float]] = []
@@ -1399,8 +1399,8 @@ async def create_code_from_pool(
             if target_odds * 0.70 <= combined <= target_odds * 1.35:
                 add_option(chosen)
         # Ensure basketball is represented in the option pool when available.
-        if basketball_items:
-            football_events = [eid for eid, items in by_event.items() if str((items[0].get("event") or {}).get("sport") or "football") != "basketball"]
+        football_events = [eid for eid, items in by_event.items() if str((items[0].get("event") or {}).get("sport") or "football") != "basketball"]
+        if basketball_items and football_events:
             for _ in range(60):
                 b = rng.choice(basketball_items)
                 count = rng.randint(1, min(max_legs - 1, 5, len(football_events)))
