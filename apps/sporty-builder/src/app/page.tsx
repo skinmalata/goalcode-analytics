@@ -155,7 +155,7 @@ export default function HomePage() {
                 <strong>{match.home_team} <i>vs</i> {match.away_team}</strong>
                 <span>{match.competition || match.sport || "Match"} ? {new Date(match.kickoff_at).toLocaleString()}</span>
                 <span className="selection-line">{readable(match.market)}: <b>{readable(match.selection)}</b></span>
-                <span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{v?.verified ? ` ? ${(v.source === "sportybet_market") ? "Live SportyBet market" : "Independently verified"}` : ""}</span>
+                <span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{v?.verified ? ` ? ${v.source === "sportybet_market" ? "Live SportyBet market" : v.source === "goalcode_evidence" ? "GoalCode evidence" : v.source === "openfootball/football.json" ? "OpenFootball" : "Independently verified"}` : ""}</span>
                 {open && <div className="match-details">
                   <p className="pick-reason">{match.pick_reason || v?.reason || "Selected from the qualified pool."}</p>
                   <div className="detail-grid">

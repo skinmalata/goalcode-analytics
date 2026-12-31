@@ -32,6 +32,8 @@ def _make_verifier(rows: list[tuple[str, str, str, int, int]], monkeypatch) -> I
 
     monkeypatch.setattr(settings, "history_csv_leagues", "E0")
     monkeypatch.setattr(settings, "history_csv_seasons", "2627")
+    monkeypatch.setattr(settings, "openfootball_leagues", "en.1")
+    monkeypatch.setattr(settings, "openfootball_seasons", "2026-27")
     return IndependentSelectionVerifier(transport=httpx.MockTransport(handler))
 
 
@@ -110,6 +112,57 @@ async def test_independent_verification_falls_back_for_unmapped_team(monkeypatch
     assert result.verified is True
     assert "unavailable" in result.reason.lower()
     assert result.source == "goalcode_evidence"
+
+
+def _make_openfootball_verifier(rows: list[dict], monkeypatch) -> IndependentSelectionVerifier:
+    body = {"name": "Austrian 2. Liga 2025/26", "matches": rows}
+    import json
+    payload = json.dumps(body).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/mmz4281/2627/E0.csv":
+            return httpx.Response(200, content=_csv_body([]).encode("utf-8"))
+        if request.url.path.endswith("/2025-26/at.2.json"):
+            return httpx.Response(200, content=payload)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(settings, "history_csv_leagues", "E0")
+    monkeypatch.setattr(settings, "history_csv_seasons", "2627")
+    monkeypatch.setattr(settings, "openfootball_leagues", "at.2")
+    monkeypatch.setattr(settings, "openfootball_seasons", "2025-26")
+    return IndependentSelectionVerifier(transport=httpx.MockTransport(handler))
+
+
+OPENFOOTBALL_MATCHES = [
+    {"date": "2026-10-01", "team1": "Austria Salzburg", "team2": "FC Kufstein", "score": {"ft": [2, 0], "ht": [1, 0]}},
+    {"date": "2026-10-05", "team1": "Austria Salzburg", "team2": "Rapid Wien", "score": {"ft": [2, 1], "ht": [1, 0]}},
+    {"date": "2026-10-12", "team1": "Wacker Innsbruck", "team2": "Austria Salzburg", "score": [0, 3]},
+    {"date": "2026-10-19", "team1": "Austria Salzburg", "team2": "Sturm Graz", "score": {"ft": [1, 0]}},
+    {"date": "2026-10-26", "team1": "Austria Salzburg", "team2": "LASK", "score": {"ft": [0, 2], "ht": [0, 1]}},
+    {"date": "2026-11-02", "team1": "Austria Salzburg", "team2": "SV Ried", "score": {"ft": [1, 2]}},
+    {"date": "2026-10-04", "team1": "FC Kufstein", "team2": "Rapid Wien", "score": {"ft": [0, 2]}},
+    {"date": "2026-10-11", "team1": "FC Kufstein", "team2": "Sturm Graz", "score": {"ft": [1, 3]}},
+    {"date": "2026-10-18", "team1": "Wacker Innsbruck", "team2": "FC Kufstein", "score": [1, 3]},
+    {"date": "2026-10-25", "team1": "SV Ried", "team2": "FC Kufstein", "score": {"ft": [2, 0], "ht": [1, 0]}},
+    {"date": "2026-11-01", "team1": "FC Kufstein", "team2": "LASK", "score": {"ft": [3, 1], "ht": [2, 0]}},
+]
+
+
+@pytest.mark.asyncio
+async def test_independent_verification_falls_back_to_openfootball(monkeypatch):
+    verifier = _make_openfootball_verifier(OPENFOOTBALL_MATCHES, monkeypatch)
+    try:
+        result = await verifier.verify(
+            home="Austria Salzburg", away="Kufstein",
+            market="1X2_HOME", selection="HOME",
+        )
+    finally:
+        await verifier.close()
+    assert result.verified is True
+    assert result.source == "openfootball/football.json"
+    assert result.form_hits >= 6
+    assert result.h2h_trials == 1
+    assert result.recent_home_matches[0]["half_time_home_score"] == 1
 
 
 @pytest.mark.asyncio

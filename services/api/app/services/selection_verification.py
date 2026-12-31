@@ -76,7 +76,7 @@ TEAM_ALIASES: dict[str, str] = {
 
 def _normalize(name: str) -> str:
     clean = re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
-    clean = clean.removesuffix(" fc").removesuffix(" srl").strip()
+    clean = clean.removeprefix("afc ").removeprefix("fc ").removesuffix(" fc").removesuffix(" afc").removesuffix(" srl").strip()
     return clean
 
 
@@ -121,13 +121,14 @@ class VerificationResult:
 
 
 class IndependentSelectionVerifier:
-    """Re-check pool selections against independent football-data.co.uk results.
+    """Re-check pool selections against independent football-data.co.uk results,
+    falling back to openfootball/football.json when a match is not covered.
 
     The prediction pool's stored evidence can disagree with current form or H2H.
     Every leg is graded on the last five results of each side (oriented to the
     upcoming home/away role) plus recent H2H meetings before a code is minted.
-    When independent results are unavailable for a team, verification fails
-    closed instead of trusting the stored evidence label.
+    When independent results are unavailable for a team, verification falls back
+    to the stored GoalCode evidence label.
     """
 
     def __init__(self, *, transport: Any = None) -> None:
@@ -138,13 +139,23 @@ class IndependentSelectionVerifier:
             timeout=20.0,
             transport=transport,
         )
+        self.openfootball_http = ResilientHttpClient(
+            settings.openfootball_base_url,
+            headers={"Accept": "application/json,*/*"},
+            requests_per_minute=1200,
+            timeout=20.0,
+            transport=transport,
+        )
         self._cache: tuple[float, list[dict[str, Any]]] | None = None
         self._known: set[str] | None = None
+        self._openfootball_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._openfootball_known: set[str] | None = None
         self._lock = asyncio.Lock()
         self._ttl = 30 * 60.0
 
     async def close(self) -> None:
         await self.http.close()
+        await self.openfootball_http.close()
 
     @staticmethod
     def _seasons() -> list[str]:
@@ -215,6 +226,77 @@ class IndependentSelectionVerifier:
             return rows
 
     @staticmethod
+    def _openfootball_seasons() -> list[str]:
+        configured = [item.strip() for item in settings.openfootball_seasons.split(",") if item.strip()]
+        if configured:
+            return configured
+        now = time.gmtime()
+        start = now.tm_year if now.tm_mon >= 8 else now.tm_year - 1
+        return [f"{start}-{str((start + 1) % 100):02d}", f"{start - 1}-{str(start % 100):02d}"]
+
+    @staticmethod
+    def _openfootball_date(value: str) -> tuple[int, int, int]:
+        try:
+            year, month, day = value.strip().split("-")
+            return int(year), int(month), int(day)
+        except (ValueError, AttributeError):
+            return 0, 0, 0
+
+    async def _load_openfootball_matches(self) -> list[dict[str, Any]]:
+        if self._openfootball_cache and time.monotonic() - self._openfootball_cache[0] < self._ttl:
+            return self._openfootball_cache[1]
+        async with self._lock:
+            if self._openfootball_cache and time.monotonic() - self._openfootball_cache[0] < self._ttl:
+                return self._openfootball_cache[1]
+            leagues = [x.strip() for x in settings.openfootball_leagues.split(",") if x.strip()]
+            rows: list[dict[str, Any]] = []
+            for season in self._openfootball_seasons():
+                for league in leagues:
+                    try:
+                        payload = await self.openfootball_http.request_json(f"{season}/{league}.json")
+                    except Exception as exc:
+                        logger.debug("independent_verification_openfootball_failed", season=season, league=league, error=str(exc))
+                        continue
+                    for raw in payload.get("matches") or []:
+                        score = raw.get("score")
+                        if isinstance(score, dict):
+                            ft = score.get("ft")
+                            ht = score.get("ht")
+                        else:
+                            ft, ht = score, None
+                        try:
+                            home_goals, away_goals = (int(x) for x in ft)
+                        except (TypeError, ValueError):
+                            continue
+                        home = str(raw.get("team1") or "").strip()
+                        away = str(raw.get("team2") or "").strip()
+                        if not home or not away or not raw.get("date"):
+                            continue
+                        try:
+                            ht_home, ht_away = (int(x) for x in ht)
+                        except (TypeError, ValueError):
+                            ht_home = ht_away = None
+                        rows.append({
+                            "date": self._openfootball_date(raw["date"]),
+                            "league": league,
+                            "home": home,
+                            "away": away,
+                            "home_goals": home_goals,
+                            "away_goals": away_goals,
+                            "half_time_home_goals": ht_home,
+                            "half_time_away_goals": ht_away,
+                            "home_corners": None,
+                            "away_corners": None,
+                            "home_fouls": None,
+                            "away_fouls": None,
+                            "total_cards": None,
+                        })
+            rows.sort(key=lambda item: item["date"])
+            self._openfootball_cache = (time.monotonic(), rows)
+            self._openfootball_known = {name for row in rows for name in (row["home"], row["away"])}
+            return rows
+
+    @staticmethod
     def _grade(market: str, selection: str, score: MatchScore) -> str:
         return grade_prediction(market, selection, score).outcome
 
@@ -222,18 +304,22 @@ class IndependentSelectionVerifier:
     def _oriented_score(row: dict[str, Any], *, subject: str, subject_role: str) -> MatchScore:
         subject_was_home = row["home"] == subject
         own = {key: row.get(f"home_{key}") if subject_was_home else row.get(f"away_{key}")
-               for key in ("goals", "corners", "fouls", "half_time_goals")}
+               for key in ("goals", "corners", "fouls")}
         opp = {key: row.get(f"away_{key}") if subject_was_home else row.get(f"home_{key}")
-               for key in ("goals", "corners", "fouls", "half_time_goals")}
+               for key in ("goals", "corners", "fouls")}
+        own_ht = row.get("half_time_home_goals" if subject_was_home else "half_time_away_goals")
+        opp_ht = row.get("half_time_away_goals" if subject_was_home else "half_time_home_goals")
         if subject_role == "home":
             home, away = own, opp
+            home_ht, away_ht = own_ht, opp_ht
         else:
             home, away = opp, own
+            home_ht, away_ht = opp_ht, own_ht
         return MatchScore(
             home_score=home["goals"],
             away_score=away["goals"],
-            half_time_home_score=home["half_time_goals"],
-            half_time_away_score=away["half_time_goals"],
+            half_time_home_score=home_ht,
+            half_time_away_score=away_ht,
             home_corners=home["corners"],
             away_corners=away["corners"],
             home_fouls=home["fouls"],
@@ -241,25 +327,16 @@ class IndependentSelectionVerifier:
             total_cards=row.get("total_cards"),
         )
 
-    async def verify(
+    def _evaluate_rows(
         self,
+        rows: list[dict[str, Any]],
         *,
-        home: str,
-        away: str,
+        home_name: str,
+        away_name: str,
         market: str,
         selection: str,
-    ) -> VerificationResult:
-        rows = await self._load_matches()
-        known = self._known or {name for row in rows for name in (row["home"], row["away"])}
-        home_name = _canonical(home, known)
-        away_name = _canonical(away, known)
-        if not home_name or not away_name or home_name == away_name:
-            return VerificationResult(
-                True,
-                f"Independent football-data match unavailable for {home} vs {away}; using GoalCode H2H/recent-form evidence",
-                source="goalcode_evidence",
-            )
-
+        source: str,
+    ) -> VerificationResult | None:
         home_recent: list[MatchScore] = []
         away_recent: list[MatchScore] = []
         h2h: list[MatchScore] = []
@@ -280,7 +357,7 @@ class IndependentSelectionVerifier:
         away_recent = away_recent[-5:]
         h2h = h2h[-6:]
         if len(home_recent) < 3 or len(away_recent) < 3:
-            return VerificationResult(False, "Insufficient independent recent form (fewer than three matches per side)")
+            return None
 
         home_grades = [self._grade(market, selection, score) for score in home_recent]
         away_grades = [self._grade(market, selection, score) for score in away_recent]
@@ -313,6 +390,7 @@ class IndependentSelectionVerifier:
         result = VerificationResult(
             verified=True,
             reason="",
+            source=source,
             form_hits=form_hits,
             form_trials=form_trials,
             home_form_hits=home_hits,
@@ -341,3 +419,55 @@ class IndependentSelectionVerifier:
                 + (f" and H2H ({h2h_hits}/{h2h_trials})" if h2h_trials else "")
             )
         return result
+
+    async def verify(
+        self,
+        *,
+        home: str,
+        away: str,
+        market: str,
+        selection: str,
+    ) -> VerificationResult:
+        csv_rows = await self._load_matches()
+        csv_known = self._known or {name for row in csv_rows for name in (row["home"], row["away"])}
+        csv_home = _canonical(home, csv_known)
+        csv_away = _canonical(away, csv_known)
+        csv_mapped = bool(csv_home and csv_away and csv_home != csv_away)
+        if csv_mapped:
+            result = self._evaluate_rows(
+                csv_rows,
+                home_name=csv_home,
+                away_name=csv_away,
+                market=market,
+                selection=selection,
+                source="football-data.co.uk",
+            )
+            if result is not None:
+                return result
+
+        openfootball_rows = await self._load_openfootball_matches()
+        openfootball_known = self._openfootball_known or {
+            name for row in openfootball_rows for name in (row["home"], row["away"])
+        }
+        openfootball_home = _canonical(home, openfootball_known)
+        openfootball_away = _canonical(away, openfootball_known)
+        openfootball_mapped = bool(openfootball_home and openfootball_away and openfootball_home != openfootball_away)
+        if openfootball_mapped:
+            result = self._evaluate_rows(
+                openfootball_rows,
+                home_name=openfootball_home,
+                away_name=openfootball_away,
+                market=market,
+                selection=selection,
+                source="openfootball/football.json",
+            )
+            if result is not None:
+                return result
+
+        if csv_mapped or openfootball_mapped:
+            return VerificationResult(False, "Insufficient independent recent form (fewer than three matches per side)")
+        return VerificationResult(
+            True,
+            f"Independent football-data match unavailable for {home} vs {away}; using GoalCode H2H/recent-form evidence",
+            source="goalcode_evidence",
+        )
