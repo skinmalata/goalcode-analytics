@@ -1092,15 +1092,20 @@ async def create_code_from_pool(
                 if not date_str or date_str < now_date or date_str > end_date:
                     continue
                 kickoff_at = str(event.get("kickoff_at") or "")
-                if not (event.get("totals") or {}) and len(matched_events) < 40:
-                    event = await _enrich_event(event, provider)
                 matched_events[event_id] = (event, None, event.get("competition") or event.get("league") or "", kickoff_at)
-                if len(matched_events) >= 180:
+                if len(matched_events) >= 80:
                     break
+        preferred_markets = {"1X2_HOME","1X2_AWAY","DOUBLE_CHANCE_HOME_DRAW","DOUBLE_CHANCE_DRAW_AWAY","DNB_HOME","DNB_AWAY","BTTS_YES","BTTS_NO","OVER_1.5","OVER_2.5","UNDER_3.5","UNDER_4.5","TOTAL_CORNERS_OVER_8.5","TOTAL_CORNERS_OVER_9.5","TOTAL_CORNERS_UNDER_10.5","CARDS_OVER_3.5","CARDS_UNDER_5.5"}
         for event, _fixture, competition, kickoff_at in matched_events.values():
             for market, selection, native in event_native_candidates(event):
+                if market not in preferred_markets and not market.startswith("DOUBLE_CHANCE_") and market not in {"OVER_2.5","UNDER_3.5","BTTS_YES","DNB_HOME","DNB_AWAY"}:
+                    # keep common lines only to avoid verifying thousands of long-tail markets
+                    if not (market.startswith("OVER_") or market.startswith("UNDER_") or market.startswith("TOTAL_CORNERS_") or market.startswith("CARDS_")):
+                        continue
+                    if market not in {"OVER_1.5","OVER_2.5","OVER_3.5","UNDER_2.5","UNDER_3.5","UNDER_4.5","TOTAL_CORNERS_OVER_8.5","TOTAL_CORNERS_OVER_9.5","TOTAL_CORNERS_UNDER_9.5","TOTAL_CORNERS_UNDER_10.5","CARDS_OVER_2.5","CARDS_OVER_3.5","CARDS_OVER_4.5","CARDS_UNDER_4.5","CARDS_UNDER_5.5"}:
+                        continue
                 price = _selection_price(event, native)
-                if not price or price < MIN_LEG_ODDS:
+                if not price or price < MIN_LEG_ODDS or price > 3.5:
                     continue
                 key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]), str(native.get("specifier") or ""))
                 if key in seen_pairs:
@@ -1123,6 +1128,10 @@ async def create_code_from_pool(
                     "kickoff_at": kickoff_at,
                     "competition": competition,
                 })
+        # Pre-rank and cap before expensive verification.
+        candidates.sort(key=lambda c: (0 if c.get("prediction") else 1, abs(float(c.get("odds") or 0) - min(2.2, max(1.35, target_odds ** 0.35))), -(float(c.get("quality_score") or 0))))
+        if len(candidates) > 60:
+            candidates = candidates[:60]
     finally:
         if owns_provider:
             await provider.http.close()
@@ -1169,6 +1178,7 @@ async def create_code_from_pool(
     candidates = verified_candidates
 
     if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
+        logger.warning("independent_verification_empty", verified=len(candidates), cache=len(verification_cache))
         raise ValueError(
             "No independently verified selections are available right now. "
             "Try again shortly or use Shuffle after the next pool refresh (only matches passing football-data recent-form/H2H checks are minted)."
