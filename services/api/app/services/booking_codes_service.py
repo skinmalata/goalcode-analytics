@@ -988,6 +988,7 @@ async def create_code_from_pool(
     *,
     target_odds: float = 5.0,
     max_legs: int = 6,
+    include_basketball: bool = True,
     provider: Any = None,
     client: SportyBetBookingClient | None = None,
     verifier: Any = None,
@@ -1000,7 +1001,7 @@ async def create_code_from_pool(
         raise ValueError("Target odds must be between 2 and 50")
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    horizon_hours = min(max(settings.pool_horizon_hours, 48), 168)
+    horizon_hours = min(max(settings.pool_horizon_hours, 24), 48)
     end = now + timedelta(hours=horizon_hours)
     rows = (await session.execute(
         select(Prediction, Fixture)
@@ -1083,7 +1084,10 @@ async def create_code_from_pool(
             now_date = now.date().isoformat()
             end_date = end.date().isoformat()
             for event in index.get("events", []):
-                if event.get("sport") != "football":
+                sport = event.get("sport")
+                if sport not in {"football", "basketball"}:
+                    continue
+                if sport == "basketball" and not include_basketball:
                     continue
                 event_id = str(event.get("event_id") or "")
                 if not event_id or event_id in matched_events:

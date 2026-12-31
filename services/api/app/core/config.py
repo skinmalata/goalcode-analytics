@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[4]
 PACKAGES = ROOT / "packages"
-MAX_POOL_HORIZON_HOURS = 168
+MAX_POOL_HORIZON_HOURS = 48
 if str(PACKAGES) not in sys.path:
     sys.path.insert(0, str(PACKAGES))
 
@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     prediction_max_selections_per_fixture: int = 6
     target_odds_min: float = 3.0
     target_odds_max: float = 5.0
-    pool_horizon_hours: int = 120
+    pool_horizon_hours: int = 48
     pool_refresh_minutes: int = 30
     min_qualified_matches: int = 3
     emergency_pause: bool = False

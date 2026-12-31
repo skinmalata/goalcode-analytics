@@ -19,6 +19,7 @@ _pool_refresh_task: asyncio.Task | None = None
 class GenerateSportyCodeRequest(BaseModel):
     target_odds: float = Field(default=5.0, ge=2, le=50)
     max_legs: int = Field(default=6, ge=2, le=10)
+    include_basketball: bool = True
     shuffle: bool = False
     seed: int | None = None
 
@@ -34,7 +35,7 @@ async def generate_sporty_code(
     global _pool_refresh_task
     try:
         provider = getattr(request.app.state, "sportybet_provider", None)
-        kwargs = {"target_odds": payload.target_odds, "max_legs": payload.max_legs, "shuffle": payload.shuffle, "seed": payload.seed}
+        kwargs = {"target_odds": payload.target_odds, "max_legs": payload.max_legs, "include_basketball": payload.include_basketball, "shuffle": payload.shuffle, "seed": payload.seed}
         if provider is not None:
             kwargs["provider"] = provider
         try:
