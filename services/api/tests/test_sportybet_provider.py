@@ -273,6 +273,8 @@ def test_parse_upcoming_events_maps_markets_to_sportybuilder_schema():
 async def test_provider_uses_upcoming_events_json_as_primary():
     def handler(request: httpx.Request) -> httpx.Response:
         if "pcUpcomingEvents" in request.url.path:
+            if request.url.params.get("sportId") == "sr:sport:2":
+                return httpx.Response(200, json={"bizCode": 10000, "data": {"totalNum": 0, "tournaments": []}})
             return httpx.Response(200, json=UPCOMING_JSON)
         raise AssertionError("JSON schedule should avoid HTML league scraping")
 

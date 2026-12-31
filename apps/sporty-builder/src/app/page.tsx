@@ -12,7 +12,7 @@ type Match = {
   selection: string;
   odds: number;
   evidence_sources: string[];
-  independent_verification?: { verified: boolean; reason?: string } | null;
+  independent_verification?: { verified: boolean; reason?: string; source?: string } | null;
 };
 
 type GeneratedCode = {
@@ -126,7 +126,7 @@ export default function HomePage() {
         <div className="match-list">
           {result.matches.map((match, index) => <article className="match-row" key={`${match.home_team}-${match.away_team}-${index}`}>
             <span className="match-index">{String(index + 1).padStart(2, "0")}</span>
-            <div className="match-info"><strong>{match.home_team} <i>vs</i> {match.away_team}</strong><span>{match.competition || "Football"} · {new Date(match.kickoff_at).toLocaleString()}</span><span className="selection-line">{readable(match.market)}: <b>{readable(match.selection)}</b></span><span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{match.independent_verification?.verified ? " · Independently verified" : ""}</span></div>
+            <div className="match-info"><strong>{match.home_team} <i>vs</i> {match.away_team}</strong><span>{match.competition || (match as any).sport || "Match"} ? {new Date(match.kickoff_at).toLocaleString()}</span><span className="selection-line">{readable(match.market)}: <b>{readable(match.selection)}</b></span><span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{match.independent_verification?.verified ? ` ? ${(match.independent_verification?.source === "sportybet_market") ? "Live SportyBet market" : "Independently verified"}` : ""}</span></div>
             <span className="match-odds">{Number(match.odds).toFixed(2)}</span>
           </article>)}
         </div>
