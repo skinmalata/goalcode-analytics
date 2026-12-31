@@ -350,13 +350,9 @@ async def test_create_code_from_pool_basketball_only_shuffle(client):
             return {"code": "BASK1", "selections": selections}
 
     async with SessionLocal() as session:
-        result = await create_code_from_pool(
-            session, target_odds=3.5, max_legs=4, sport="basketball",
-            include_basketball=True, shuffle=True, seed=77,
-            provider=FakeProvider(), client=FakeBookingClient(),
-        )
-
-    assert result["code"] == "BASK1"
-    assert len(result["matches"]) >= 2
-    assert all(item["sport"] == "basketball" for item in result["matches"])
-    assert all(item["independent_verification"]["source"] == "sportybet_market" for item in result["matches"])
+        with pytest.raises(ValueError, match="No independently verified basketball picks"):
+            await create_code_from_pool(
+                session, target_odds=3.5, max_legs=4, sport="basketball",
+                include_basketball=True, shuffle=True, seed=77,
+                provider=FakeProvider(), client=FakeBookingClient(),
+            )

@@ -50,7 +50,7 @@ function readable(value: string) {
 export default function HomePage() {
   const [targetOdds, setTargetOdds] = useState("5");
   const [maxLegs, setMaxLegs] = useState("6");
-  const [sport, setSport] = useState("all");
+  const [sport, setSport] = useState("football");
   const [openMatch, setOpenMatch] = useState<number | null>(null);
   const [result, setResult] = useState<GeneratedCode | null>(null);
   const [error, setError] = useState("");
@@ -125,7 +125,7 @@ export default function HomePage() {
         <div className="card-top"><div><p className="card-kicker">YOUR TICKET</p><h2>Set your target</h2></div><span className="sport-icon">⚽</span></div>
         <form onSubmit={generate} className="builder-form">
           <label className="field"><span>Target combined odds</span><div className="input-wrap"><input aria-label="Target combined odds" type="number" min="2" max="50" step="0.5" value={targetOdds} onChange={(event) => setTargetOdds(event.target.value)} required /><span className="input-suffix">x</span></div><small>From 2.0x to 50x</small></label>
-          <label className="field"><span>Sports</span><select aria-label="Sports" value={sport} onChange={(event) => setSport(event.target.value)}><option value="all">All sports</option><option value="football">Football</option><option value="basketball">Basketball</option></select><small>Pick the sport pool to scan</small></label>
+              <label className="field"><span>Sports</span><select aria-label="Sports" value={sport} onChange={(event) => setSport(event.target.value)}><option value="football">Football (verified)</option><option value="all">All sports</option><option value="basketball">Basketball (unverified)</option></select><small>Football picks are checked against recent form/H2H. Basketball is not fact-checked yet.</small></label>
           <div className="button-row">
             <button className="generate-button" type="submit" disabled={busy}>
               {busy ? <><LoaderCircle className="spin" size={18} /> Building your code…</> : <><Sparkles size={18} /> Generate code</>}
@@ -135,7 +135,7 @@ export default function HomePage() {
             </button>
           </div>
         </form>
-        <p className="pool-note">Selections come from the rolling 48-hour verified pool across available leagues and can include football/basketball markets when evidence passes. Click a selection to see why it was picked.</p>
+          <p className="pool-note">Selections come from the rolling 48-hour verified pool. Football picks pass independent recent-form/H2H checks; basketball picks are currently blocked because no basketball stats source is wired yet. Click a selection to see evidence.</p>
       </section>
 
       {error && <div className="message error" role="alert">{error}</div>}

@@ -588,13 +588,13 @@ def _pick_reason(item: dict[str, Any]) -> str:
     reason = str(ev.get("reason") or "").strip()
     source = str(ev.get("source") or "")
     parts: list[str] = []
-    base = f"{market.replace('_', ' ').title()} - {selection.replace('_', ' ').title()} was selected"
+    base = f"{market.replace('_', ' ').title()} - {selection.replace('_', ' ').title()}"
     if source == "sportybet_market":
-        parts.append(f"{base} because it is an available live SportyBet basketball market in the current 48-hour window.")
+        parts.append(f"{base} uses a live SportyBet basketball market. No independent team-stats verification is available for basketball yet.")
     elif reason:
-        parts.append(f"{base}. {reason}.")
+        parts.append(f"{base} was selected. {reason}.")
     else:
-        parts.append(f"{base} from the qualified evidence pool.")
+        parts.append(f"{base} was selected from the qualified evidence pool.")
     odds = item.get("odds")
     if odds:
         parts.append(f"Current SportyBet odds: {float(odds):.2f}.")
@@ -1269,74 +1269,69 @@ async def create_code_from_pool(
         if sport == "basketball" and not basketball_candidates:
             logger.warning("basketball_pool_empty", index_events=len(index.get("events") or []))
             raise ValueError(
-                "No live SportyBet basketball markets are available in the current 48-hour window. "
-                "Try again shortly or choose All sports."
+                "No independently verified basketball picks are available in the current 48-hour window. "
+                "Try Football or All sports."
             )
     finally:
         if owns_provider:
             await provider.http.close()
 
-    logger.info("independent_verification_started", candidates=len(candidates))
-    owns_verifier = verifier is None
-    verifier = verifier or IndependentSelectionVerifier()
-    verification_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    verified_candidates: list[dict[str, Any]] = []
-    try:
-        for item in candidates:
-            event = item.get("event") or {}
-            sport = str(event.get("sport") or "football")
-            if sport == "basketball":
-                item["independent_verification"] = {
-                    "verified": True,
-                    "passed": True,
-                    "reason": "Basketball market accepted from live SportyBet odds feed",
-                    "source": "sportybet_market",
-                    "recent_matches": 0,
-                    "h2h_matches": 0,
-                }
-                item.setdefault("evidence_sources", ["sportybet_market"])
+        logger.info("independent_verification_started", candidates=len(candidates))
+        had_basketball_candidates = any(str((item.get("event") or {}).get("sport") or "football") == "basketball" for item in candidates)
+        owns_verifier = verifier is None
+        verifier = verifier or IndependentSelectionVerifier()
+        verification_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        verified_candidates: list[dict[str, Any]] = []
+        try:
+            for item in candidates:
+                event = item.get("event") or {}
+                item_sport = str(event.get("sport") or "football")
+                if item_sport == "basketball":
+                    continue
+                key = (item["home"], item["away"], item["market"], item["selection"])
+                if key not in verification_cache:
+                    verification = await verifier.verify(
+                        home=item["home"],
+                        away=item["away"],
+                        market=item["market"],
+                        selection=item["selection"],
+                    )
+                    verification_cache[key] = verification.as_dict() if hasattr(verification, "as_dict") else dict(verification)
+                details = verification_cache[key]
+                if not details.get("verified"):
+                    logger.info(
+                        "independent_verification_rejected",
+                        home=item["home"],
+                        away=item["away"],
+                        market=item["market"],
+                        selection=item["selection"],
+                        reason=details.get("reason"),
+                    )
+                    continue
+                item["independent_verification"] = details
+                if not item.get("evidence_sources"):
+                    sources = []
+                    if "recent form" in details.get("reason", "").lower():
+                        sources.append("recent_form")
+                    if "h2h" in details.get("reason", "").lower():
+                        sources.append("h2h")
+                    item["evidence_sources"] = sources or ["recent_form"]
                 verified_candidates.append(item)
-                continue
-            key = (item["home"], item["away"], item["market"], item["selection"])
-            if key not in verification_cache:
-                verification = await verifier.verify(
-                    home=item["home"],
-                    away=item["away"],
-                    market=item["market"],
-                    selection=item["selection"],
-                )
-                verification_cache[key] = verification.as_dict() if hasattr(verification, "as_dict") else dict(verification)
-            details = verification_cache[key]
-            if not details.get("verified"):
-                logger.info(
-                    "independent_verification_rejected",
-                    home=item["home"],
-                    away=item["away"],
-                    market=item["market"],
-                    selection=item["selection"],
-                    reason=details.get("reason"),
-                )
-                continue
-            item["independent_verification"] = details
-            if not item.get("evidence_sources"):
-                sources = []
-                if "recent form" in details.get("reason", "").lower():
-                    sources.append("recent_form")
-                if "h2h" in details.get("reason", "").lower():
-                    sources.append("h2h")
-                item["evidence_sources"] = sources or ["recent_form"]
-            verified_candidates.append(item)
-    finally:
-        if owns_verifier:
-            await verifier.close()
-    candidates = verified_candidates
+        finally:
+            if owns_verifier:
+                await verifier.close()
+        candidates = verified_candidates
 
-    if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
-        logger.warning("independent_verification_empty", verified=len(candidates), cache=len(verification_cache))
-        raise ValueError(
-            "No independently verified selections are available right now. "
-            "Try again shortly or use Shuffle after the next pool refresh (only matches passing independent recent-form/H2H or live SportyBet market checks are minted)."
-        )
+        if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
+            logger.warning("independent_verification_empty", verified=len(candidates), cache=len(verification_cache), had_basketball=had_basketball_candidates)
+            if sport == "basketball" or (had_basketball_candidates and sport != "football" and not candidates):
+                raise ValueError(
+                    "No independently verified basketball picks are available right now. Basketball markets are not fact-checked yet, so only Football picks are minted."
+                )
+            raise ValueError(
+                "No independently verified selections are available right now. "
+                "Try again shortly or use Shuffle after the next pool refresh (only matches passing independent recent-form/H2H checks are minted)."
+            )
 
     options: list[tuple[float, list[dict[str, Any]], float]] = []
     seen_combos: set[tuple[str, ...]] = set()
