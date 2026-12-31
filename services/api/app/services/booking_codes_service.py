@@ -1303,6 +1303,20 @@ async def create_code_from_pool(
             weights=weights,
             exclude_event_ids=exclude,
         ))
+    basketball_items = [c for c in candidates if str((c.get("event") or {}).get("sport") or "football") == "basketball"] if include_basketball else []
+    if not shuffle and basketball_items:
+        rng_plain = random.Random()
+        football_events = [str(item["event"]["event_id"]) for item in candidates if str((item.get("event") or {}).get("sport") or "football") != "basketball"]
+        for b in basketball_items[:5]:
+            remaining = [c for c in candidates if str(c["event"]["event_id"]) not in {str(b["event"]["event_id"])} and str(c["event"]["event_id"]) in set(football_events)]
+            combo = find_optimal_combination(
+                remaining,
+                target_odds / max(float(b["odds"]), 1.01),
+                max_legs=max(1, max_legs - 1),
+                weights=weights,
+            )
+            if combo:
+                add_option([b] + combo)
     if shuffle:
         rng = random.Random(seed if seed is not None else None)
         by_event: dict[str, list[dict[str, Any]]] = {}
@@ -1317,7 +1331,19 @@ async def create_code_from_pool(
                 combined *= float(item["odds"])
             if target_odds * 0.70 <= combined <= target_odds * 1.35:
                 add_option(chosen)
-        options.sort(key=lambda entry: abs(entry[2] - target_odds) * rng.uniform(0.35, 1.65))
+        # Ensure basketball is represented in the option pool when available.
+        if basketball_items:
+            football_events = [eid for eid, items in by_event.items() if str((items[0].get("event") or {}).get("sport") or "football") != "basketball"]
+            for _ in range(60):
+                b = rng.choice(basketball_items)
+                count = rng.randint(1, min(max_legs - 1, 5, len(football_events)))
+                chosen = [b] + [rng.choice(by_event[eid]) for eid in rng.sample(football_events, count)]
+                combined = 1.0
+                for item in chosen:
+                    combined *= float(item["odds"])
+                if target_odds * 0.70 <= combined <= target_odds * 1.35:
+                    add_option(chosen)
+        options.sort(key=lambda entry: abs(entry[2] - target_odds) * rng.uniform(0.35, 1.65) * (0.75 if basketball_items and any(str((i.get("event") or {}).get("sport") or "football") == "basketball" for i in entry[1]) else 1.0))
     if not options:
         raise ValueError(
             "The live pool does not contain a valid two-match combination near the requested odds. Lower the target or allow more matches."
