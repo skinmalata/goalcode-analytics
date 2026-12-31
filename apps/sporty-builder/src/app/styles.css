@@ -21,7 +21,8 @@ button,input,select{font:inherit}
 .card-kicker{font-size:10px;color:#82a394;margin-bottom:5px}
 .card-top h2,.result-heading h2{font:600 21px 'Space Grotesk',sans-serif;margin:0}
 .sport-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:#123829;font-size:19px}
-.builder-form{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:23px}
+.builder-form{display:grid;grid-template-columns:1.2fr 1fr .7fr;gap:14px;margin-top:23px;align-items:end}
+.field-small{max-width:160px}
 .field{display:flex;flex-direction:column;gap:8px;color:#c9dcd2;font-size:13px;font-weight:600}
 .field small{color:#7d9a8c;font-size:11px;font-weight:400}
 .field input,.field select{width:100%;height:48px;border:1px solid #24483a;border-radius:9px;background:#07130f;color:#f3faf6;padding:0 13px;outline:0}
@@ -47,16 +48,28 @@ button,input,select{font:inherit}
 .ticket-meta{display:flex;justify-content:space-between;padding:15px 2px;color:#a8c2b5;font-size:13px}
 .ticket-meta strong{color:var(--green-bright)}
 .match-list{border-top:1px solid var(--line)}
-.match-row{display:grid;grid-template-columns:34px 1fr auto;gap:14px;padding:18px 2px;border-bottom:1px solid #183027}
-.match-index{color:#6ea38c;font:700 14px 'Space Grotesk',sans-serif;padding-top:3px}
-.match-info{display:grid;gap:6px}
-.match-info strong{font-size:17px;line-height:1.35;color:#f4fcf8}
-.match-info strong i{font-style:normal;color:#7ea393;font-weight:400;margin:0 4px}
-.match-info>span{font-size:13px;color:#a9bfb4;line-height:1.45}
-.match-info .selection-line{color:#d7ece1;font-size:15px;font-weight:600;margin-top:4px}
+.match-row{display:grid;grid-template-columns:34px 1fr auto;gap:14px;padding:18px 2px;border-bottom:1px solid #2d1a1f;cursor:pointer}
+.match-row:hover{background:#1a1215}
+.match-row.open{background:#1a1215}
+.match-index{color:#c98a92;font:700 14px 'Space Grotesk',sans-serif;padding-top:3px}
+.match-info{display:grid;gap:6px;min-width:0}
+.match-info strong{font-size:17px;line-height:1.35;color:#f8f3f4}
+.match-info strong i{font-style:normal;color:#9a7f84;font-weight:400;margin:0 4px}
+.match-info>span{font-size:13px;color:#b9a8ac;line-height:1.45}
+.match-info .selection-line{color:#f0e6e8;font-size:15px;font-weight:600;margin-top:4px}
 .selection-line b{color:var(--green-bright);font-weight:700}
-.match-info .evidence-line{color:#6fcaa2;font-size:12px}
+.match-info .evidence-line{color:#ffb3ba;font-size:12px}
 .match-odds{color:var(--green-bright);font:700 18px 'Space Grotesk',sans-serif;padding-top:2px}
+.match-details{margin-top:10px;padding:14px;border:1px solid #3a2329;border-radius:10px;background:#120c0e;display:grid;gap:12px}
+.pick-reason{margin:0;color:#f2e8ea;font-size:13px;line-height:1.6}
+.detail-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.detail-label{display:block;margin-bottom:6px;color:#ff9aa3;font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+.detail-grid p{margin:0;color:#cdbfc2;font-size:12px;line-height:1.55}
+.form-lists{display:grid;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{padding:4px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#2a1a1d;color:#e8d7da;border:1px solid #4a2d33}
+.chip.won{background:#2a171a;color:#ff9aa3;border-color:#7a333d}
+.chip.lost,.chip.void,.chip.push{opacity:.75}
 .verify-note{margin:16px 0 0;color:#96afa3;font-size:12px;line-height:1.55}
 footer{text-align:center;color:#82a394;font-size:12px;margin-top:30px}
 footer span{color:var(--green);padding:0 5px}
@@ -66,6 +79,7 @@ footer span{color:var(--green);padding:0 5px}
 .intro{margin:52px auto 25px}
 .builder-card,.result-card{padding:18px}
 .builder-form{grid-template-columns:1fr;gap:13px}
+.field-small{max-width:none}
 .generate-button{grid-column:auto}
 .code-row{flex-direction:column;align-items:stretch}
 .code-row code{font-size:30px;text-align:center}
@@ -75,6 +89,7 @@ footer span{color:var(--green);padding:0 5px}
 .match-info .selection-line{font-size:14px}
 .match-info>span{font-size:12px}
 .match-odds{font-size:16px}
+.detail-grid{grid-template-columns:1fr}
 }
 .button-row{grid-column:1/-1;display:grid;grid-template-columns:1fr auto;gap:10px;align-items:stretch}
 .shuffle-button{display:flex;align-items:center;justify-content:center;gap:8px;min-width:132px;height:50px;border:1px solid #5a2a33;border-radius:9px;background:#201216;color:#f4dfe2;font-weight:700;font-size:14px;cursor:pointer}

@@ -64,7 +64,7 @@ async def test_public_sporty_builder_returns_code_and_pool_selections(client, mo
 
     calls = []
 
-    async def fake_generate(_session, *, target_odds, max_legs, include_basketball=True, shuffle=False, seed=None):
+    async def fake_generate(_session, *, target_odds, max_legs, sport='all', include_basketball=True, shuffle=False, seed=None):
         calls.append((target_odds, max_legs, shuffle))
         return {
             "code": "SB48POOL",
@@ -110,7 +110,7 @@ async def test_builder_refreshes_empty_pool_in_background_without_management_end
 
     calls = {"generate": 0, "refresh": 0}
 
-    async def fake_generate(_session, *, target_odds, max_legs, include_basketball=True, shuffle=False, seed=None):
+    async def fake_generate(_session, *, target_odds, max_legs, sport='all', include_basketball=True, shuffle=False, seed=None):
         calls["generate"] += 1
         if calls["generate"] == 1:
             raise ValueError("No evidence-qualified selections are available in the next 48 hours")

@@ -581,6 +581,29 @@ class SportyBetBookingClient:
         await self.http.close()
 
 
+def _pick_reason(item: dict[str, Any]) -> str:
+    market = str(item.get("market") or "")
+    selection = str(item.get("selection") or "")
+    ev = item.get("independent_verification") or {}
+    reason = str(ev.get("reason") or "").strip()
+    source = str(ev.get("source") or "")
+    parts: list[str] = []
+    base = f"{market.replace('_', ' ').title()} - {selection.replace('_', ' ').title()} was selected"
+    if source == "sportybet_market":
+        parts.append(f"{base} because it is an available live SportyBet basketball market in the current 48-hour window.")
+    elif reason:
+        parts.append(f"{base}. {reason}.")
+    else:
+        parts.append(f"{base} from the qualified evidence pool.")
+    odds = item.get("odds")
+    if odds:
+        parts.append(f"Current SportyBet odds: {float(odds):.2f}.")
+    sources = [str(x).replace('_', ' ') for x in (item.get("evidence_sources") or []) if str(x)]
+    if sources:
+        parts.append("Evidence: " + ", ".join(sources) + ".")
+    return " ".join(parts)
+
+
 def _selection_price(event: dict[str, Any], selection: dict[str, Any]) -> float | None:
     for outcome in event.get("outcomes", []):
         if (
@@ -1016,6 +1039,7 @@ async def create_code_from_pool(
     *,
     target_odds: float = 5.0,
     max_legs: int = 6,
+    sport: str = "all",
     include_basketball: bool = True,
     provider: Any = None,
     client: SportyBetBookingClient | None = None,
@@ -1023,6 +1047,13 @@ async def create_code_from_pool(
     shuffle: bool = False,
     seed: int | None = None,
 ) -> dict[str, Any]:
+    sport = (sport or "all").lower()
+    if sport not in {"all", "football", "basketball"}:
+        raise ValueError("sport must be all, football, or basketball")
+    if sport == "football":
+        include_basketball = False
+    elif sport == "basketball":
+        include_basketball = True
     if not 2 <= max_legs <= 10:
         raise ValueError("Choose between 2 and 10 matches")
     if not 2 <= target_odds <= 50:
@@ -1069,6 +1100,8 @@ async def create_code_from_pool(
         seen_pairs: set[tuple[str, str, str, str]] = set()
         matched_events: dict[str, tuple[dict[str, Any], Fixture | None, str, str]] = {}
         for prediction, fixture in rows:
+            if sport == "basketball":
+                continue
             evidence_sources = [
                 str(source) for source in (prediction.evidence_sources or [])
                 if str(source).lower() in {"h2h", "recent_form"}
@@ -1117,10 +1150,14 @@ async def create_code_from_pool(
         end_date = end.date().isoformat()
         by_league: dict[str, list[dict[str, Any]]] = {}
         for event in index.get("events", []):
-            sport = event.get("sport")
-            if sport not in {"football", "basketball"}:
+            event_sport = str(event.get("sport") or "")
+            if event_sport not in {"football", "basketball"}:
                 continue
-            if sport == "basketball" and not include_basketball:
+            if sport == "football" and event_sport != "football":
+                continue
+            if sport == "basketball" and event_sport != "basketball":
+                continue
+            if event_sport == "basketball" and not include_basketball:
                 continue
             event_id = str(event.get("event_id") or "")
             if not event_id or event_id in matched_events:
@@ -1389,12 +1426,17 @@ async def create_code_from_pool(
             "home_team": item["home"],
             "away_team": item["away"],
             "competition": item.get("competition") or competition_names.get(str(getattr(item.get("fixture"), "competition_id", "")), item["event"].get("competition", "")),
+            "sport": str((item.get("event") or {}).get("sport") or "football"),
             "kickoff_at": item.get("kickoff_at") or (item["fixture"].kickoff_at.isoformat() if item.get("fixture") is not None else ""),
             "market": item["market"],
             "selection": item["selection"],
             "odds": item["odds"],
+            "forecast_probability": item.get("forecast_probability"),
+            "confidence": item.get("confidence"),
+            "quality_score": item.get("quality_score"),
             "evidence_sources": item["evidence_sources"],
             "independent_verification": item.get("independent_verification"),
+            "pick_reason": _pick_reason(item),
         }
         for item in chosen
     ]

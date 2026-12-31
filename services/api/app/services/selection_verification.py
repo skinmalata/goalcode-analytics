@@ -112,6 +112,9 @@ class VerificationResult:
     away_form_hits: int = 0
     h2h_hits: int = 0
     h2h_trials: int = 0
+    recent_home_matches: list[dict[str, Any]] | None = None
+    recent_away_matches: list[dict[str, Any]] | None = None
+    h2h_matches: list[dict[str, Any]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -290,6 +293,23 @@ class IndependentSelectionVerifier:
         h2h_hits = sum(grade == "won" for grade in h2h_grades)
         h2h_trials = len(h2h)
 
+        def pack(score: MatchScore, grade: str) -> dict[str, Any]:
+            return {
+                "home_score": score.home_score,
+                "away_score": score.away_score,
+                "half_time_home_score": score.half_time_home_score,
+                "half_time_away_score": score.half_time_away_score,
+                "home_corners": score.home_corners,
+                "away_corners": score.away_corners,
+                "home_fouls": score.home_fouls,
+                "away_fouls": score.away_fouls,
+                "total_cards": score.total_cards,
+                "grade": grade,
+            }
+        recent_home_matches = [pack(score, grade) for score, grade in zip(home_recent, home_grades)]
+        recent_away_matches = [pack(score, grade) for score, grade in zip(away_recent, away_grades)]
+        h2h_matches = [pack(score, grade) for score, grade in zip(h2h, h2h_grades)]
+
         result = VerificationResult(
             verified=True,
             reason="",
@@ -299,6 +319,9 @@ class IndependentSelectionVerifier:
             away_form_hits=away_hits,
             h2h_hits=h2h_hits,
             h2h_trials=h2h_trials,
+            recent_home_matches=recent_home_matches,
+            recent_away_matches=recent_away_matches,
+            h2h_matches=h2h_matches,
         )
         if form_hits / form_trials < 0.60:
             result.verified = False
