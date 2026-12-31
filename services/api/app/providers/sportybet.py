@@ -832,17 +832,18 @@ class SportyBetProvider(FootballProvider):
         self._detail_cache[key] = (now, combined)
         return combined
 
-    async def _fetch_upcoming_events(self, client: ResilientHttpClient, *, sport_id: str = "sr:sport:1", timeline: int = 720, max_pages: int = MAX_UPCOMING_PAGES) -> dict[str, Any]:
+    async def _fetch_upcoming_events(self, client: ResilientHttpClient, *, sport_id: str = "sr:sport:1", timeline: int = 720, max_pages: int = MAX_UPCOMING_PAGES, market_ids: str | None = UPCOMING_MARKET_IDS) -> dict[str, Any]:
         path = f"/api/{self.region}/factsCenter/pcUpcomingEvents"
         params = {
             "sportId": sport_id,
-            "marketId": UPCOMING_MARKET_IDS,
             "pageSize": UPCOMING_PAGE_SIZE,
             "pageNum": 1,
             "todayGames": "false",
             "timeline": timeline,
             "_t": int(time.time() * 1000),
         }
+        if market_ids:
+            params["marketId"] = market_ids
         first = await client.request_json(path, params=params)
         if str(first.get("bizCode")) != "10000":
             raise ProviderError(f"Upcoming-events feed rejected request: {first.get('message') or first.get('innerMsg')}")
@@ -872,11 +873,34 @@ class SportyBetProvider(FootballProvider):
                     tournaments.extend((item.get("data") or {}).get("tournaments") or [])
         return {"bizCode": 10000, "data": {"totalNum": total, "tournaments": tournaments}}
 
+    async def _fetch_basketball_index(self, client: ResilientHttpClient, origin: str) -> dict[str, Any]:
+        for market_ids, timeline, max_pages in (
+            (UPCOMING_MARKET_IDS, 72, 4),
+            ("1,18", 120, 3),
+        ):
+            try:
+                payload = await self._fetch_upcoming_events(
+                    client, sport_id="sr:sport:2", timeline=timeline,
+                    max_pages=max_pages, market_ids=market_ids,
+                )
+                index = parse_upcoming_events(payload)
+                basketball_events = [event for event in index.get("events") or [] if event.get("sport") == "basketball"]
+                if basketball_events:
+                    return {
+                        "leagues": index.get("leagues") or [],
+                        "events": basketball_events,
+                    }
+            except Exception as exc:
+                logger.warning("sportybet_basketball_json_index_failed", origin=origin, market_ids=market_ids, error=str(exc))
+        return {"leagues": [], "events": []}
+
     async def _build_index_from_json(self) -> dict[str, Any]:
         origins = [self.http.base_url]
         if ALT_API_ORIGIN not in origins:
             origins.append(ALT_API_ORIGIN)
         last_error: Exception | None = None
+        football_index: dict[str, Any] | None = None
+        basketball_index: dict[str, Any] = {"leagues": [], "events": []}
         for origin in origins:
             client = (
                 self.http
@@ -891,25 +915,23 @@ class SportyBetProvider(FootballProvider):
                 )
             )
             try:
-                football_payload = await self._fetch_upcoming_events(client, sport_id="sr:sport:1", timeline=720, max_pages=MAX_UPCOMING_PAGES)
-                football_index = parse_upcoming_events(football_payload)
-                basketball_payload = None
-                try:
-                    basketball_payload = await self._fetch_upcoming_events(client, sport_id="sr:sport:2", timeline=72, max_pages=4)
-                except Exception as exc:
-                    logger.warning("sportybet_basketball_json_index_failed", origin=origin, error=str(exc))
-                basketball_index = parse_upcoming_events(basketball_payload) if basketball_payload else {"leagues": [], "events": []}
-                events = (football_index.get("events") or []) + (basketball_index.get("events") or [])
-                leagues = (football_index.get("leagues") or []) + (basketball_index.get("leagues") or [])
-                if events:
-                    return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": leagues, "events": events}
-                last_error = ProviderError("Upcoming-events feed returned no events")
+                if football_index is None:
+                    football_payload = await self._fetch_upcoming_events(client, sport_id="sr:sport:1", timeline=720, max_pages=MAX_UPCOMING_PAGES)
+                    football_index = parse_upcoming_events(football_payload)
+                candidate = await self._fetch_basketball_index(client, origin)
+                if candidate.get("events"):
+                    basketball_index = candidate
+                    break
             except Exception as exc:
                 last_error = exc
                 logger.warning("sportybet_json_index_failed", origin=origin, error=str(exc))
             finally:
                 if client is not self.http:
                     await client.close()
+        events = (football_index.get("events") or []) + (basketball_index.get("events") or []) if football_index else []
+        leagues = (football_index.get("leagues") or []) + (basketball_index.get("leagues") or []) if football_index else []
+        if events:
+            return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": leagues, "events": events}
         raise last_error or ProviderError("Upcoming-events feed unavailable")
 
     async def _build_index_from_html(self) -> dict[str, Any]:

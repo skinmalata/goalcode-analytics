@@ -1266,6 +1266,12 @@ async def create_code_from_pool(
             basketball_quota = min(len(basketball_candidates), 60 - len(football_candidates))
             football_slots = 60 - basketball_quota
         candidates = football_candidates[:football_slots] + basketball_candidates[:basketball_quota]
+        if sport == "basketball" and not basketball_candidates:
+            logger.warning("basketball_pool_empty", index_events=len(index.get("events") or []))
+            raise ValueError(
+                "No live SportyBet basketball markets are available in the current 48-hour window. "
+                "Try again shortly or choose All sports."
+            )
     finally:
         if owns_provider:
             await provider.http.close()
