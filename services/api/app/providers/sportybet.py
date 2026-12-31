@@ -753,24 +753,49 @@ class SportyBetProvider(FootballProvider):
         self._refresh_task: asyncio.Task[dict[str, Any]] | None = None
         self._blocked_until = 0.0
 
+    def _merge_seed_basketball(self, index: dict[str, Any]) -> dict[str, Any]:
+        if not index.get("events") or any(event.get("sport") == "basketball" for event in index["events"]):
+            return index
+        if self.snapshot_store is not None and not isinstance(self.snapshot_store, SportyBetScheduleStore):
+            return index
+        seed = SportyBetScheduleStore()._load_local_seed()
+        local_basketball = [
+            event for event in (seed or {}).get("events") or [] if event.get("sport") == "basketball"
+        ]
+        if not local_basketball:
+            return index
+        existing_tids = {str(league.get("tid")) for league in index.get("leagues") or []}
+        local_leagues = [
+            league
+            for league in (seed or {}).get("leagues") or []
+            if league.get("sport") == "basketball" and str(league.get("tid")) not in existing_tids
+        ]
+        merged = {
+            **index,
+            "leagues": (index.get("leagues") or []) + local_leagues,
+            "events": index["events"] + local_basketball,
+        }
+        logger.info("sportybet_seed_basketball_merged", events=len(local_basketball))
+        return merged
+
     async def get_event_index(self, *, force: bool = False) -> dict[str, Any]:
         now = asyncio.get_event_loop().time()
         if not force and self._index is not None and now - self._index_at < INDEX_TTL_SECONDS:
-            return self._index
+            return self._merge_seed_basketball(self._index)
         if not force and self._index is None:
             store = self.snapshot_store or SportyBetScheduleStore()
             snapshot = await store.load()
             age = self._snapshot_age(snapshot) if snapshot is not None else None
             max_age = INDEX_MAX_AGE_SECONDS * 30 if snapshot and snapshot.get("_seed") else INDEX_MAX_AGE_SECONDS
             if snapshot is not None and age is not None and age <= max_age and snapshot.get("events"):
-                self._index = snapshot
+                self._index = self._merge_seed_basketball(snapshot)
                 # Seed snapshots should trigger an immediate refresh attempt but remain usable.
                 self._index_at = (now - age) if not snapshot.get("_seed") else 0.0
 
         if self._refresh_task is not None and not self._refresh_task.done():
             if self._index is not None and not force:
-                return self._index
-            return await self._refresh_task
+                return self._merge_seed_basketball(self._index)
+            return self._merge_seed_basketball(await self._refresh_task)
 
         self._refresh_task = asyncio.create_task(self._refresh_index())
         if self._index is not None and not force:
@@ -778,8 +803,8 @@ class SportyBetProvider(FootballProvider):
             # generation can immediately match against the last good schedule
             # while a fresh scrape runs in the background.
             self._refresh_task.add_done_callback(self._log_background_refresh)
-            return self._index
-        return await self._refresh_task
+            return self._merge_seed_basketball(self._index)
+        return self._merge_seed_basketball(await self._refresh_task)
 
     @staticmethod
     def _snapshot_age(snapshot: dict[str, Any]) -> float | None:
@@ -805,14 +830,14 @@ class SportyBetProvider(FootballProvider):
             if not index.get("events"):
                 if self._index and self._index.get("events"):
                     logger.warning("sportybet_refresh_empty_retaining_memory", cached_events=len(self._index["events"]))
-                    return self._index
+                    return self._merge_seed_basketball(self._index)
                 store = self.snapshot_store or SportyBetScheduleStore()
                 snapshot = await store.load()
                 if snapshot and snapshot.get("events"):
                     logger.warning("sportybet_refresh_empty_restored_snapshot", cached_events=len(snapshot["events"]))
-                    self._index = snapshot
+                    self._index = self._merge_seed_basketball(snapshot)
                     self._index_at = 0.0
-                    return snapshot
+                    return self._index
                 detail = "; ".join(index.get("build_errors") or [])
                 suffix = f" ({detail})" if detail else ""
                 raise ProviderError(f"SportyBet returned no scheduled events{suffix}")
