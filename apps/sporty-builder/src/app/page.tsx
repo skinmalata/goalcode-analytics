@@ -125,7 +125,7 @@ export default function HomePage() {
         <div className="card-top"><div><p className="card-kicker">YOUR TICKET</p><h2>Set your target</h2></div><span className="sport-icon">⚽</span></div>
         <form onSubmit={generate} className="builder-form">
           <label className="field"><span>Target combined odds</span><div className="input-wrap"><input aria-label="Target combined odds" type="number" min="2" max="50" step="0.5" value={targetOdds} onChange={(event) => setTargetOdds(event.target.value)} required /><span className="input-suffix">x</span></div><small>From 2.0x to 50x</small></label>
-              <label className="field"><span>Sports</span><select aria-label="Sports" value={sport} onChange={(event) => setSport(event.target.value)}><option value="football">Football (verified)</option><option value="all">All sports</option><option value="basketball">Basketball (unverified)</option></select><small>Football picks are checked against recent form/H2H. Basketball is not fact-checked yet.</small></label>
+              <label className="field"><span>Sports</span><select aria-label="Sports" value={sport} onChange={(event) => setSport(event.target.value)}><option value="football">Football (verified)</option><option value="all">All sports</option><option value="basketball">Basketball (verified)</option></select><small>Football and basketball picks are checked against independent recent form/H2H.</small></label>
           <div className="button-row">
             <button className="generate-button" type="submit" disabled={busy}>
               {busy ? <><LoaderCircle className="spin" size={18} /> Building your code…</> : <><Sparkles size={18} /> Generate code</>}
@@ -135,7 +135,7 @@ export default function HomePage() {
             </button>
           </div>
         </form>
-          <p className="pool-note">Selections come from the rolling 48-hour verified pool. Football picks pass independent recent-form/H2H checks; basketball picks are currently blocked because no basketball stats source is wired yet. Click a selection to see evidence.</p>
+          <p className="pool-note">Selections come from the rolling 48-hour verified pool. Football and basketball picks pass independent recent-form/H2H checks (SportScore for basketball). Click a selection to see evidence.</p>
       </section>
 
       {error && <div className="message error" role="alert">{error}</div>}
@@ -155,13 +155,13 @@ export default function HomePage() {
                 <strong>{match.home_team} <i>vs</i> {match.away_team}</strong>
                 <span>{match.competition || match.sport || "Match"} ? {new Date(match.kickoff_at).toLocaleString()}</span>
                 <span className="selection-line">{readable(match.market)}: <b>{readable(match.selection)}</b></span>
-                <span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{v?.verified ? ` ? ${v.source === "sportybet_market" ? "Live SportyBet market" : v.source === "goalcode_evidence" ? "GoalCode evidence" : v.source === "openfootball/football.json" ? "OpenFootball" : "Independently verified"}` : ""}</span>
+                <span className="evidence-line">Evidence: {match.evidence_sources.length ? match.evidence_sources.map(readable).join(" + ") : "qualified pool"}{v?.verified ? ` ? ${v.source === "goalcode_evidence" ? "GoalCode evidence" : v.source === "openfootball/football.json" ? "OpenFootball" : v.source === "sportscore.com/basketball" ? "SportScore basketball" : "Independently verified"}` : ""}</span>
                 {open && <div className="match-details">
                   <p className="pick-reason">{match.pick_reason || v?.reason || "Selected from the qualified pool."}</p>
                   <div className="detail-grid">
                     <div><span className="detail-label">Why picked</span><p>{v?.reason || "Passed pool evidence checks."}</p></div>
                     <div><span className="detail-label">Stats / confidence</span><p>{match.forecast_probability != null ? `Model probability: ${(Number(match.forecast_probability) * 100).toFixed(1)}%. ` : ""}{match.confidence != null ? `Confidence: ${(Number(match.confidence) * 100).toFixed(1)}%. ` : ""}{match.quality_score != null ? `Quality: ${Number(match.quality_score).toFixed(2)}.` : ""}{match.forecast_probability == null && match.confidence == null && match.quality_score == null ? "Live market selection; no internal model probability stored for this leg." : ""}</p></div>
-                    <div><span className="detail-label">Recent / H2H</span><p>{v?.form_trials ? `Recent form support: ${v.form_hits}/${v.form_trials}${v.home_form_hits != null && v.away_form_hits != null ? ` (home ${v.home_form_hits}, away ${v.away_form_hits})` : ""}. ` : ""}{v?.h2h_trials ? `H2H support: ${v.h2h_hits}/${v.h2h_trials}.` : (v?.source === "sportybet_market" ? "Basketball leg uses live SportyBet market availability (football-data H2H not available)." : "No H2H sample available.")}</p></div>
+                    <div><span className="detail-label">Recent / H2H</span><p>{v?.form_trials ? `Recent form support: ${v.form_hits}/${v.form_trials}${v.home_form_hits != null && v.away_form_hits != null ? ` (home ${v.home_form_hits}, away ${v.away_form_hits})` : ""}. ` : ""}{v?.h2h_trials ? `H2H support: ${v.h2h_hits}/${v.h2h_trials}.` : "No H2H sample available."}</p></div>
                   </div>
                   {(v?.recent_home_matches?.length || v?.recent_away_matches?.length || v?.h2h_matches?.length) ? <div className="form-lists">
                     {v?.recent_home_matches?.length ? <div><span className="detail-label">{match.home_team} recent</span><div className="chips">{v.recent_home_matches.map((m,i)=><span key={i} className={`chip ${m.grade}`}>{m.home_score}-{m.away_score}</span>)}</div></div> : null}

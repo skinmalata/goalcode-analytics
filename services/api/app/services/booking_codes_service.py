@@ -586,12 +586,9 @@ def _pick_reason(item: dict[str, Any]) -> str:
     selection = str(item.get("selection") or "")
     ev = item.get("independent_verification") or {}
     reason = str(ev.get("reason") or "").strip()
-    source = str(ev.get("source") or "")
     parts: list[str] = []
     base = f"{market.replace('_', ' ').title()} - {selection.replace('_', ' ').title()}"
-    if source == "sportybet_market":
-        parts.append(f"{base} uses a live SportyBet basketball market. No independent team-stats verification is available for basketball yet.")
-    elif reason:
+    if reason:
         parts.append(f"{base} was selected. {reason}.")
     else:
         parts.append(f"{base} was selected from the qualified evidence pool.")
@@ -1269,7 +1266,7 @@ async def create_code_from_pool(
         if sport == "basketball" and not basketball_candidates:
             logger.warning("basketball_pool_empty", index_events=len(index.get("events") or []))
             raise ValueError(
-                "No independently verified basketball picks are available in the current 48-hour window. "
+                "No basketball events are available in the current 48-hour window. "
                 "Try Football or All sports."
             )
     finally:
@@ -1284,18 +1281,23 @@ async def create_code_from_pool(
         verified_candidates: list[dict[str, Any]] = []
         try:
             for item in candidates:
-                event = item.get("event") or {}
-                item_sport = str(event.get("sport") or "football")
-                if item_sport == "basketball":
-                    continue
-                key = (item["home"], item["away"], item["market"], item["selection"])
+                item_sport = str((item.get("event") or {}).get("sport") or "football")
+                key = (item_sport, item["home"], item["away"], item["market"], item["selection"])
                 if key not in verification_cache:
-                    verification = await verifier.verify(
-                        home=item["home"],
-                        away=item["away"],
-                        market=item["market"],
-                        selection=item["selection"],
-                    )
+                    if item_sport == "basketball":
+                        verification = await verifier.verify_basketball(
+                            home=item["home"],
+                            away=item["away"],
+                            market=item["market"],
+                            selection=item["selection"],
+                        )
+                    else:
+                        verification = await verifier.verify(
+                            home=item["home"],
+                            away=item["away"],
+                            market=item["market"],
+                            selection=item["selection"],
+                        )
                     verification_cache[key] = verification.as_dict() if hasattr(verification, "as_dict") else dict(verification)
                 details = verification_cache[key]
                 if not details.get("verified"):
@@ -1326,7 +1328,8 @@ async def create_code_from_pool(
             logger.warning("independent_verification_empty", verified=len(candidates), cache=len(verification_cache), had_basketball=had_basketball_candidates)
             if sport == "basketball" or (had_basketball_candidates and sport != "football" and not candidates):
                 raise ValueError(
-                    "No independently verified basketball picks are available right now. Basketball markets are not fact-checked yet, so only Football picks are minted."
+                    "No independently verified basketball picks are available right now. "
+                    "Basketball selections require independent SportScore recent-form/H2H results, so only verified picks are minted."
                 )
             raise ValueError(
                 "No independently verified selections are available right now. "

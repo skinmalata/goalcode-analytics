@@ -174,6 +174,57 @@ async def test_independent_verification_falls_back_to_openfootball(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_verify_basketball_uses_sportscore_recent_form_and_h2h(monkeypatch):
+    verifier = IndependentSelectionVerifier()
+
+    async def fake_resolve(name):
+        if name == "Hapoel Holon":
+            return ("Hapoel Holon", "hapoel-holon")
+        if name == "Ironi Ness Ziona":
+            return ("Ironi Ness Ziona", "ironi-ness-ziona")
+        return None
+
+    def row(date, home, away, hs, as_):
+        return {
+            "date": date, "league": "Ligat HaAl", "home": home, "away": away,
+            "home_goals": hs, "away_goals": as_,
+            "half_time_home_goals": None, "half_time_away_goals": None,
+            "home_corners": None, "away_corners": None, "home_fouls": None,
+            "away_fouls": None, "total_cards": None,
+        }
+
+    async def fake_load_team(slug):
+        if slug == "hapoel-holon":
+            return [
+                row((2026, 12, 28), "Bnei Herzliya", "Hapoel Holon", 68, 78),
+                row((2026, 12, 23), "Cholet", "Hapoel Holon", 68, 73),
+                row((2026, 12, 18), "Hapoel Holon", "Maccabi Ashdod", 56, 58),
+                row((2026, 12, 14), "Ironi Ness Ziona", "Hapoel Holon", 87, 94),
+                row((2026, 12, 9), "Hapoel Holon", "Subotica Spartak", 69, 75),
+                row((2026, 12, 5), "Maccabi Ironi Ramat Gan", "Hapoel Holon", 79, 98),
+            ]
+        return [
+            row((2026, 12, 14), "Ironi Ness Ziona", "Hapoel Holon", 87, 94),
+            row((2026, 12, 20), "Ironi Ness Ziona", "Maccabi Tel Aviv", 89, 92),
+            row((2026, 12, 15), "Hapoel Be er Sheva", "Ironi Ness Ziona", 70, 88),
+            row((2026, 12, 10), "Ironi Ness Ziona", "Maccabi Haifa", 81, 86),
+            row((2026, 12, 6), "Hapoel Gilboa Galil", "Ironi Ness Ziona", 78, 85),
+        ]
+
+    monkeypatch.setattr(verifier, "_sportscore_resolve", fake_resolve)
+    monkeypatch.setattr(verifier, "_sportscore_load_team", fake_load_team)
+    result = await verifier.verify_basketball(
+        home="Hapoel Holon", away="Ironi Ness Ziona", market="OVER_140.5", selection="OVER",
+    )
+    assert result.verified
+    assert result.source == "sportscore.com/basketball"
+    assert result.form_trials >= 6
+    assert result.h2h_trials == 1
+    assert result.recent_home_matches[0]["home_score"] + result.recent_home_matches[0]["away_score"] == 177
+    await verifier.close()
+
+
+@pytest.mark.asyncio
 async def test_create_code_from_pool_filters_unverified_selections(client, monkeypatch):
     _ac, ids = client
     now = datetime.now(timezone.utc).replace(tzinfo=None)

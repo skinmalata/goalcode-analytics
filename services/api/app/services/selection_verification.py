@@ -146,16 +146,27 @@ class IndependentSelectionVerifier:
             timeout=20.0,
             transport=transport,
         )
+        self.sportscore_http = ResilientHttpClient(
+            settings.sportscore_base_url,
+            headers={"Accept": "application/json,*/*"},
+            requests_per_minute=300,
+            timeout=20.0,
+            transport=transport,
+        )
         self._cache: tuple[float, list[dict[str, Any]]] | None = None
         self._known: set[str] | None = None
         self._openfootball_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._openfootball_known: set[str] | None = None
+        self._sportscore_slug_cache: dict[str, tuple[str, str] | None] = {}
+        self._sportscore_team_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._lock = asyncio.Lock()
+        self._sportscore_lock = asyncio.Lock()
         self._ttl = 30 * 60.0
 
     async def close(self) -> None:
         await self.http.close()
         await self.openfootball_http.close()
+        await self.sportscore_http.close()
 
     @staticmethod
     def _seasons() -> list[str]:
@@ -295,6 +306,160 @@ class IndependentSelectionVerifier:
             self._openfootball_cache = (time.monotonic(), rows)
             self._openfootball_known = {name for row in rows for name in (row["home"], row["away"])}
             return rows
+
+    @staticmethod
+    def _basketball_name_matches(a: str, b: str) -> bool:
+        na, nb = _normalize(a), _normalize(b)
+        if not na or not nb:
+            return False
+        if na == nb:
+            return True
+        markers = ("woman", "women", "u20", "u18", "u16", "ii", "iii", "2")
+        a_markers = {m for m in markers if re.search(rf"\b{re.escape(m)}\b", na)}
+        b_markers = {m for m in markers if re.search(rf"\b{re.escape(m)}\b", nb)}
+        if a_markers != b_markers:
+            return False
+        return SequenceMatcher(None, na, nb).ratio() >= 0.94
+
+    @staticmethod
+    def _sportscore_date(value: Any) -> tuple[int, int, int]:
+        try:
+            text = str(value).strip()
+            return int(text[0:4]), int(text[5:7]), int(text[8:10])
+        except (ValueError, IndexError):
+            return 0, 0, 0
+
+    async def _sportscore_resolve(self, name: str) -> tuple[str, str] | None:
+        key = _normalize(name)
+        if not key:
+            return None
+        cached = self._sportscore_slug_cache.get(key)
+        if cached is not None:
+            return cached
+        async with self._sportscore_lock:
+            cached = self._sportscore_slug_cache.get(key)
+            if cached is not None:
+                return cached
+            try:
+                payload = await self.sportscore_http.request_json(
+                    "/api/v1/search/",
+                    params={"sport": "basketball", "q": name, "limit": 10},
+                )
+            except Exception as exc:
+                logger.debug("independent_verification_sportscore_search_failed", name=name, error=str(exc))
+                return None
+            found: tuple[str, str] | None = None
+            for candidate in payload.get("teams") or []:
+                candidate_name = str(candidate.get("name") or "").strip()
+                candidate_slug = str(candidate.get("slug") or "").strip()
+                if candidate_name and candidate_slug and self._basketball_name_matches(name, candidate_name):
+                    found = (candidate_name, candidate_slug)
+                    break
+            self._sportscore_slug_cache[key] = found
+            return found
+
+    async def _sportscore_load_team(self, slug: str) -> list[dict[str, Any]]:
+        cached = self._sportscore_team_cache.get(slug)
+        if cached and time.monotonic() - cached[0] < self._ttl:
+            return cached[1]
+        async with self._sportscore_lock:
+            cached = self._sportscore_team_cache.get(slug)
+            if cached and time.monotonic() - cached[0] < self._ttl:
+                return cached[1]
+            try:
+                payload = await self.sportscore_http.request_json(
+                    "/api/v1/team/",
+                    params={"sport": "basketball", "slug": slug},
+                )
+            except Exception as exc:
+                logger.debug("independent_verification_sportscore_team_failed", slug=slug, error=str(exc))
+                return []
+            rows: list[dict[str, Any]] = []
+            for raw in payload.get("matches") or []:
+                if raw.get("status") != "finished":
+                    continue
+                home_goals = _optional_int(raw.get("home_score"))
+                away_goals = _optional_int(raw.get("away_score"))
+                home = str(raw.get("home") or "").strip()
+                away = str(raw.get("away") or "").strip()
+                if home_goals is None or away_goals is None or not home or not away:
+                    continue
+                rows.append({
+                    "date": self._sportscore_date(raw.get("time")),
+                    "league": str(raw.get("competition") or ""),
+                    "home": home,
+                    "away": away,
+                    "home_goals": home_goals,
+                    "away_goals": away_goals,
+                    "half_time_home_goals": None,
+                    "half_time_away_goals": None,
+                    "home_corners": None,
+                    "away_corners": None,
+                    "home_fouls": None,
+                    "away_fouls": None,
+                    "total_cards": None,
+                })
+            rows.sort(key=lambda item: item["date"])
+            self._sportscore_team_cache[slug] = (time.monotonic(), rows)
+            return rows
+
+    async def verify_basketball(
+        self,
+        *,
+        home: str,
+        away: str,
+        market: str,
+        selection: str,
+    ) -> VerificationResult:
+        if not settings.sportscore_enabled:
+            return VerificationResult(False, "Independent basketball stats source is disabled")
+        resolved = await asyncio.gather(self._sportscore_resolve(home), self._sportscore_resolve(away))
+        home_resolved, away_resolved = resolved
+        if not home_resolved or not away_resolved or home_resolved[1] == away_resolved[1]:
+            return VerificationResult(
+                False,
+                f"Independent basketball results unavailable for {home} vs {away}",
+                source="sportscore.com/basketball",
+            )
+        home_canon, home_slug = home_resolved
+        away_canon, away_slug = away_resolved
+        team_rows = await asyncio.gather(self._sportscore_load_team(home_slug), self._sportscore_load_team(away_slug))
+
+        def canonicalize(value: str) -> str:
+            if self._basketball_name_matches(value, home_canon):
+                return home_canon
+            if self._basketball_name_matches(value, away_canon):
+                return away_canon
+            return value
+
+        seen: set[tuple[Any, ...]] = set()
+        rows: list[dict[str, Any]] = []
+        for group in team_rows:
+            for row in group:
+                mapped = dict(row)
+                mapped["home"] = canonicalize(row["home"])
+                mapped["away"] = canonicalize(row["away"])
+                identity = (mapped["date"], mapped["home"], mapped["away"], mapped["home_goals"], mapped["away_goals"])
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                rows.append(mapped)
+        rows.sort(key=lambda item: item["date"])
+        result = self._evaluate_rows(
+            rows,
+            home_name=home_canon,
+            away_name=away_canon,
+            market=market,
+            selection=selection,
+            source="sportscore.com/basketball",
+        )
+        if result is None:
+            return VerificationResult(
+                False,
+                f"Insufficient independent basketball recent form for {home} vs {away}",
+                source="sportscore.com/basketball",
+            )
+        return result
 
     @staticmethod
     def _grade(market: str, selection: str, score: MatchScore) -> str:

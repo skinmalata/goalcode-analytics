@@ -309,7 +309,9 @@ async def test_create_code_from_pool_uses_evidence_predictions_and_heals_rejecte
 
 
 @pytest.mark.asyncio
-async def test_create_code_from_pool_basketball_only_shuffle(client):
+async def test_create_code_from_pool_basketball_only_shuffle(client, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "sportscore_enabled", False)
     _ac, _ids = client
     day = datetime.now(timezone.utc).date().isoformat()
     events = []

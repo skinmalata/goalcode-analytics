@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     openfootball_base_url: str = "https://raw.githubusercontent.com/openfootball/football.json/master"
     openfootball_seasons: str = ""
     openfootball_leagues: str = "at.1,at.2,be.1,de.1,de.2,en.1,en.2,en.3,en.4,es.1,es.2,fr.1,fr.2,gr.1,it.1,it.2,nl.1,pt.1,sco.1,tr.1"
+    sportscore_base_url: str = "https://sportscore.com"
+    sportscore_enabled: bool = True
     api_football_key: str = ""
     sportmonks_api_key: str = ""
     football_data_api_key: str = ""
