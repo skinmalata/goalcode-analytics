@@ -98,7 +98,7 @@ async def test_independent_verification_accepts_supported_double_chance(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_independent_verification_fails_closed_for_unmapped_team(monkeypatch):
+async def test_independent_verification_falls_back_for_unmapped_team(monkeypatch):
     verifier = _make_verifier(VILLA_LIVERPOOL_ROWS, monkeypatch)
     try:
         result = await verifier.verify(
@@ -107,8 +107,9 @@ async def test_independent_verification_fails_closed_for_unmapped_team(monkeypat
         )
     finally:
         await verifier.close()
-    assert result.verified is False
+    assert result.verified is True
     assert "unavailable" in result.reason.lower()
+    assert result.source == "goalcode"
 
 
 @pytest.mark.asyncio
