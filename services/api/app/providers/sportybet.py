@@ -633,6 +633,31 @@ class SportyBetScheduleStore:
                     if response.status_code == 200:
                         data = response.json()
                         if isinstance(data, dict) and isinstance(data.get("events"), list):
+                            local = self._load_local_seed()
+                            if local and local.get("events"):
+                                remote_sports = {event.get("sport") for event in data["events"]}
+                                local_basketball = [
+                                    event for event in local["events"] if event.get("sport") == "basketball"
+                                ]
+                                if local_basketball and "basketball" not in remote_sports:
+                                    existing_tids = {
+                                        str(league.get("tid")) for league in data.get("leagues") or []
+                                    }
+                                    local_leagues = [
+                                        league
+                                        for league in local.get("leagues") or []
+                                        if league.get("sport") == "basketball"
+                                        and str(league.get("tid")) not in existing_tids
+                                    ]
+                                    data = {
+                                        **data,
+                                        "leagues": (data.get("leagues") or []) + local_leagues,
+                                        "events": data["events"] + local_basketball,
+                                    }
+                                    logger.info(
+                                        "sportybet_snapshot_basketball_merged",
+                                        events=len(local_basketball),
+                                    )
                             return data
                         logger.warning("sportybet_snapshot_invalid_payload")
                     elif response.status_code in (400, 404):
@@ -1019,6 +1044,21 @@ class SportyBetProvider(FootballProvider):
             errors.append(f"json:{type(exc).__name__}:{exc}")
             logger.warning("sportybet_json_index_failed", error=str(exc))
         if any("202" in err for err in errors):
+            try:
+                html_after_202 = await self._build_index_from_html()
+                if html_after_202.get("events"):
+                    logger.info(
+                        "sportybet_index_built",
+                        source="html_after_json_202",
+                        leagues=len(html_after_202["leagues"]),
+                        events=len(html_after_202["events"]),
+                        league_failures=html_after_202.get("league_failures", 0),
+                    )
+                    return html_after_202
+                errors.extend(html_after_202.get("build_errors") or [])
+            except Exception as exc:
+                errors.append(f"html:{type(exc).__name__}:{exc}")
+                logger.warning("sportybet_html_index_failed", error=str(exc))
             self._blocked_until = asyncio.get_event_loop().time() + 300.0
             return {"fetched_at": datetime.now(timezone.utc).isoformat(), "leagues": [], "events": [], "build_errors": errors}
         index = await self._build_index_from_html()
