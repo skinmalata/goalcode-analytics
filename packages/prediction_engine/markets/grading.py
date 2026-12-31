@@ -16,6 +16,8 @@ class MatchScore:
     home_corners: int | None = None
     away_corners: int | None = None
     total_cards: int | None = None
+    home_fouls: int | None = None
+    away_fouls: int | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,21 @@ def grade_prediction(
             line = float(market.split("_")[-1])
             outcome = "won" if (score.total_cards > line if "OVER" in market else score.total_cards < line) else "lost"
             reason = f"Total cards {score.total_cards} vs line {line}"
+
+    elif market.startswith("TOTAL_FOULS_") or market.startswith("FOULS_") or market.startswith("TEAM_FOULS_"):
+        if score.home_fouls is None or score.away_fouls is None:
+            return GradeResult("void", "Foul statistics are incomplete")
+        if market.startswith("TEAM_FOULS_"):
+            side, direction, line_text = market.split("_")[-3:]
+            fouls = int(score.home_fouls) if side == "HOME" else int(score.away_fouls)
+            line = float(line_text)
+            outcome = "won" if (fouls > line if direction == "OVER" else fouls < line) else "lost"
+            reason = f"{side} fouls {fouls} vs line {line}"
+        else:
+            fouls = int(score.home_fouls) + int(score.away_fouls)
+            line = float(market.split("_")[-1])
+            outcome = "won" if (fouls > line if "OVER" in market else fouls < line) else "lost"
+            reason = f"Total fouls {fouls} vs line {line}"
 
     elif market.startswith("COMBO_"):
         conditions = combo_conditions(market)

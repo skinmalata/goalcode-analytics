@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import MAX_POOL_HORIZON_HOURS, settings
 from app.models.basketball import (
     BasketballCompetition, BasketballFixture, BasketballPrediction, BasketballTeam,
     StrategyGuard, StrategyPick, StrategyRun,
@@ -80,7 +80,7 @@ async def ensure_guard(session: AsyncSession, sport: str = "all") -> StrategyGua
         )
         session.add(guard)
         await session.commit()
-    guard.pool_hours_max = min(int(guard.pool_hours_max), 48)
+        guard.pool_hours_max = min(max(int(guard.pool_hours_max or 0), settings.pool_horizon_hours), MAX_POOL_HORIZON_HOURS)
     return guard
 
 

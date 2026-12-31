@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import random
 import re
 import shutil
 import unicodedata
@@ -28,9 +29,9 @@ logger = get_logger("services.booking_codes")
 DOUBLE_CHANCE_OUTCOMES = {"HOME_DRAW": "9", "HOME_AWAY": "10", "DRAW_AWAY": "11"}
 DOUBLE_CHANCE_SIGNS = {"HOME_DRAW": "1X", "HOME_AWAY": "12", "DRAW_AWAY": "X2"}
 ONE_X_TWO_OUTCOMES = {"HOME": "1", "DRAW": "2", "AWAY": "3"}
-SUPPORTED_MARKETS = frozenset({"1X2", "DOUBLE_CHANCE", "OVER_UNDER", "MATCH_GOALS"})
+SUPPORTED_MARKETS = frozenset({"1X2", "DOUBLE_CHANCE", "OVER_UNDER", "MATCH_GOALS", "BTTS", "DNB", "CORNERS", "CARDS", "FOULS"})
 MIN_LEG_ODDS = 1.06
-MAX_OPTIMIZER_CANDIDATES = 24
+MAX_OPTIMIZER_CANDIDATES = 60
 MAX_ITERATIONS = 40000
 TARGET_TOLERANCE = 0.10
 MIN_SAMPLE_SIZE = 6
@@ -38,10 +39,13 @@ MAX_LEARNING_DELTA = 0.22
 SAFE_MARKET_FACTORS = {
     "1X2": 1.00,
     "DOUBLE_CHANCE": 1.08,
-    "OVER_UNDER": 1.02,
-    "BTTS": 0.96,
+    "OVER_UNDER": 1.03,
+    "BTTS": 0.98,
     "DNB": 1.04,
     "MATCH_GOALS": 1.00,
+    "CORNERS": 0.99,
+    "CARDS": 0.94,
+    "FOULS": 0.94,
 }
 CLUB_TOKEN = (
     r"fc|sc|cf|afc|cd|ca|cs|csd|cfc|ce|cp|fk|sk|ss|ssc|as|ac|usc|us|uv|sd|ud|rc|rcd|rca|rcb|"
@@ -258,13 +262,19 @@ def _market_family(market: str) -> str:
     market = (market or "").upper()
     if market.startswith("DOUBLE_CHANCE") or market.startswith("DC_"):
         return "DOUBLE_CHANCE"
-    if market.startswith("1X2") or market.startswith("MONEYLINE"):
+    if market.startswith("1X2") or market.startswith("MONEYLINE") or market.startswith("HT_") or market.startswith("HTFT_"):
         return "1X2"
     if market.startswith("BTTS") or market.startswith("GG_NG") or market.startswith("BOTH_TEAMS"):
         return "BTTS"
     if market.startswith("DNB") or "DRAW_NO_BET" in market:
         return "DNB"
-    if re.fullmatch(r"(OVER|UNDER)_[0-9]+(?:\.[0-9]+)?", market):
+    if market.startswith("TOTAL_CORNERS") or market.startswith("TEAM_CORNERS") or "CORNER" in market:
+        return "CORNERS"
+    if market.startswith("CARDS_"):
+        return "CARDS"
+    if "FOULS" in market:
+        return "FOULS"
+    if re.fullmatch(r"(OVER|UNDER)_[0-9]+(?:\.[0-9]+)?", market) or "GOALS" in market or market.startswith("TEAM_TO_SCORE") or market.startswith("CLEAN_SHEET") or market.startswith("FIRST_HALF_"):
         return "OVER_UNDER"
     return "OTHER"
 
@@ -341,7 +351,69 @@ def map_market_to_selection(
         native = (markets.get("draw_no_bet") or {}).get(side)
         if native:
             return {"eventId": event_id, "marketId": str(native["market_id"]), "specifier": None, "outcomeId": str(native["outcome_id"])}
+    corner_total = re.fullmatch(r"TOTAL_CORNERS_(OVER|UNDER)_([0-9]+(?:\.[0-9]+)?)", market)
+    if corner_total:
+        side, line = corner_total.groups()
+        key = side.lower()
+        native = (markets.get("corners") or {}).get(f"total={line}", {}).get(key)
+        if native:
+            return {"eventId": event_id, "marketId": str(native["market_id"]), "outcomeId": str(native["outcome_id"]), "specifier": str(native["specifier"])}
     return None
+
+
+def event_native_candidates(event: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """Enumerate SportyBet-native markets that can be independently graded."""
+    markets = event.get("markets") or {}
+    results: list[tuple[str, str, dict[str, Any]]] = []
+    seen: set[tuple[str, str, str | None]] = set()
+
+    def add(market: str, selection: str, native: dict[str, Any] | None) -> None:
+        if not native or not native.get("market_id") or not native.get("outcome_id"):
+            return
+        key = (str(native["market_id"]), str(native.get("outcome_id")), str(native.get("specifier")))
+        if key in seen:
+            return
+        seen.add(key)
+        results.append((market, selection, {
+            "eventId": str(event["event_id"]),
+            "marketId": str(native["market_id"]),
+            "outcomeId": str(native["outcome_id"]),
+            "specifier": native.get("specifier"),
+        }))
+
+    for side, sign in (("HOME", "1"), ("DRAW", "X"), ("AWAY", "2")):
+        try:
+            has_price = float((event.get("odds") or {}).get(sign) or 0) > 1
+        except (TypeError, ValueError):
+            has_price = False
+        if has_price:
+            add(f"1X2_{side}", side, {"market_id": "1", "outcome_id": ONE_X_TWO_OUTCOMES[side], "specifier": None})
+    for market_selection, sign in DOUBLE_CHANCE_SIGNS.items():
+        add(f"DOUBLE_CHANCE_{market_selection}", market_selection, (markets.get("double_chance") or {}).get(sign))
+    for side, key in (("HOME", "1"), ("AWAY", "2")):
+        add(f"DNB_{side}", side, (markets.get("draw_no_bet") or {}).get(key))
+    for side, key in (("YES", "yes"), ("NO", "no")):
+        add(f"BTTS_{side}", side, (markets.get("btts") or {}).get(key))
+    for side, key in (("OVER", "over"), ("UNDER", "under")):
+        for line, row in (event.get("totals") or {}).items():
+            add(f"{side}_{line}", side, row.get(key))
+        for specifier, row in (markets.get("over_under") or {}).items():
+            if specifier.startswith("total="):
+                add(f"{side}_{specifier.removeprefix('total=')}", side, row.get(key))
+        for specifier, row in (markets.get("corners") or {}).items():
+            if specifier.startswith("total="):
+                add(f"TOTAL_CORNERS_{side}_{specifier.removeprefix('total=')}", side, row.get(key))
+        for specifier, row in (markets.get("bookings") or {}).items():
+            if specifier.startswith("total=") and "point" not in str(specifier).lower():
+                add(f"CARDS_{side}_{specifier.removeprefix('total=')}", side, row.get(key))
+        for specifier, row in (markets.get("fouls") or {}).items():
+            if specifier.startswith("total="):
+                add(f"TOTAL_FOULS_{side}_{specifier.removeprefix('total=')}", side, row.get(key))
+        for team_side in ("home", "away"):
+            for specifier, row in ((markets.get("team_corners") or {}).get(team_side) or {}).items():
+                if specifier.startswith("total="):
+                    add(f"TEAM_CORNERS_{side}_{specifier.removeprefix('total=')}_{team_side.upper()}", side, row.get(key))
+    return results
 
 
 class SportyBetBookingClient:
@@ -919,6 +991,8 @@ async def create_code_from_pool(
     provider: Any = None,
     client: SportyBetBookingClient | None = None,
     verifier: Any = None,
+    shuffle: bool = False,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     if not 2 <= max_legs <= 10:
         raise ValueError("Choose between 2 and 10 matches")
@@ -926,7 +1000,8 @@ async def create_code_from_pool(
         raise ValueError("Target odds must be between 2 and 50")
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    end = now + timedelta(hours=min(settings.pool_horizon_hours, 48))
+    horizon_hours = min(max(settings.pool_horizon_hours, 48), 168)
+    end = now + timedelta(hours=horizon_hours)
     rows = (await session.execute(
         select(Prediction, Fixture)
         .join(Fixture, Fixture.id == Prediction.fixture_id)
@@ -937,10 +1012,10 @@ async def create_code_from_pool(
             Fixture.kickoff_at <= end,
         )
         .order_by(Prediction.calibrated_probability.desc(), Fixture.kickoff_at)
-        .limit(500)
+        .limit(1200)
     )).all()
     if not rows:
-        raise ValueError("No evidence-qualified selections are available in the next 48 hours")
+        raise ValueError("No evidence-qualified selections are available in the current pool window")
 
     fixtures = [fixture for _, fixture in rows]
     team_ids = {str(team_id) for fixture in fixtures for team_id in (fixture.home_team_id, fixture.away_team_id)}
@@ -960,6 +1035,7 @@ async def create_code_from_pool(
         ])
         candidates: list[dict[str, Any]] = []
         seen_pairs: set[tuple[str, str, str]] = set()
+        matched_events: dict[str, tuple[dict[str, Any], Fixture]] = {}
         for prediction, fixture in rows:
             evidence_sources = [
                 str(source) for source in (prediction.evidence_sources or [])
@@ -973,14 +1049,15 @@ async def create_code_from_pool(
             event = find_event(by_date, fixture_day, home, away)
             if not event:
                 continue
-            if not event.get("markets"):
+            if not event.get("markets") or not (event.get("totals") or {}):
                 event = await _enrich_event(event, provider)
+            matched_events[str(event["event_id"])] = (event, fixture)
             odds = event.get("odds") or {}
             for market, selection, native, calculated_price in _native_candidates_for_prediction(prediction, event, odds):
                 price = _selection_price(event, native) or calculated_price
                 if not price or price < MIN_LEG_ODDS:
                     continue
-                key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]))
+                key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]), str(native.get("specifier")))
                 if key in seen_pairs:
                     continue
                 seen_pairs.add(key)
@@ -998,6 +1075,32 @@ async def create_code_from_pool(
                     "evidence_sources": evidence_sources,
                     "home": home,
                     "away": away,
+                    "kickoff_at": fixture.kickoff_at,
+                })
+        for event, fixture in matched_events.values():
+            for market, selection, native in event_native_candidates(event):
+                price = _selection_price(event, native)
+                if not price or price < MIN_LEG_ODDS:
+                    continue
+                key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]), str(native.get("specifier")))
+                if key in seen_pairs:
+                    continue
+                seen_pairs.add(key)
+                candidates.append({
+                    "prediction": None,
+                    "fixture": fixture,
+                    "event": event,
+                    "native": native,
+                    "odds": price,
+                    "market": market,
+                    "selection": selection,
+                    "forecast_probability": None,
+                    "quality_score": 0.72,
+                    "confidence": _implied_probability(price),
+                    "evidence_sources": [],
+                    "home": event.get("home") or "",
+                    "away": event.get("away") or "",
+                    "kickoff_at": fixture.kickoff_at,
                 })
     finally:
         if owns_provider:
@@ -1031,6 +1134,13 @@ async def create_code_from_pool(
                 )
                 continue
             item["independent_verification"] = details
+            if not item.get("evidence_sources"):
+                sources = []
+                if "recent form" in details.get("reason", "").lower():
+                    sources.append("recent_form")
+                if "h2h" in details.get("reason", "").lower():
+                    sources.append("h2h")
+                item["evidence_sources"] = sources or ["recent_form"]
             verified_candidates.append(item)
     finally:
         if owns_verifier:
@@ -1046,7 +1156,10 @@ async def create_code_from_pool(
     def add_option(chosen: list[dict[str, Any]]) -> None:
         if len(chosen) < 2:
             return
-        signature = tuple(sorted(f"{item['prediction'].id}:{item['native']['outcomeId']}" for item in chosen))
+        signature = tuple(sorted(
+            f"{item['event']['event_id']}:{item['native'].get('specifier')}:{item['native']['outcomeId']}"
+            for item in chosen
+        ))
         if signature in seen_combos:
             return
         seen_combos.add(signature)
@@ -1075,6 +1188,21 @@ async def create_code_from_pool(
             weights=weights,
             exclude_event_ids=exclude,
         ))
+    if shuffle:
+        rng = random.Random(seed if seed is not None else None)
+        by_event: dict[str, list[dict[str, Any]]] = {}
+        for item in candidates:
+            by_event.setdefault(str(item["event"]["event_id"]), []).append(item)
+        event_ids = list(by_event)
+        for _ in range(120):
+            count = rng.randint(2, min(max_legs, 6, len(event_ids)))
+            chosen = [rng.choice(by_event[event_id]) for event_id in rng.sample(event_ids, count)]
+            combined = 1.0
+            for item in chosen:
+                combined *= float(item["odds"])
+            if target_odds * 0.70 <= combined <= target_odds * 1.35:
+                add_option(chosen)
+        options.sort(key=lambda entry: abs(entry[2] - target_odds) * rng.uniform(0.35, 1.65))
     if not options:
         raise ValueError(
             "The live pool does not contain a valid two-match combination near the requested odds. Lower the target or allow more matches."

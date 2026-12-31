@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import MAX_POOL_HORIZON_HOURS, settings
 from app.models.basketball import (
     BasketballCompetition, BasketballFixture, BasketballHeadToHead,
     BasketballPrediction, BasketballTeam,
@@ -35,7 +35,7 @@ def _parse_utc(value: str) -> datetime:
 
 def pool_bounds(hours: int | None = None) -> tuple[datetime, datetime]:
     now = _utcnow().replace(tzinfo=None)
-    return now, now + timedelta(hours=min(int(hours or settings.pool_horizon_hours), 48))
+    return now, now + timedelta(hours=min(int(hours or settings.pool_horizon_hours), MAX_POOL_HORIZON_HOURS))
 
 
 async def upsert_basketball_fixtures(

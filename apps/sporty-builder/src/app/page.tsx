@@ -37,8 +37,8 @@ export default function HomePage() {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  async function generate(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function generate(event?: { preventDefault?: () => void } | null, shuffle = false) {
+    event?.preventDefault?.();
     setBusy(true);
     setError("");
     setStatus("");
@@ -49,7 +49,12 @@ export default function HomePage() {
         const response = await fetch(`${apiBase}/api/v1/sporty-builder/generate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_odds: Number(targetOdds), max_legs: Number(maxLegs) }),
+          body: JSON.stringify({
+            target_odds: Number(targetOdds),
+            max_legs: Number(maxLegs),
+            shuffle,
+            seed: shuffle ? Math.floor(Math.random() * 1_000_000_000) : undefined,
+          }),
         });
         const payload = await response.json().catch(() => ({}));
         if (response.status === 202) {
@@ -99,11 +104,16 @@ export default function HomePage() {
         <form onSubmit={generate} className="builder-form">
           <label className="field"><span>Target combined odds</span><div className="input-wrap"><input aria-label="Target combined odds" type="number" min="2" max="50" step="0.5" value={targetOdds} onChange={(event) => setTargetOdds(event.target.value)} required /><span className="input-suffix">x</span></div><small>From 2.0x to 50x</small></label>
           <label className="field"><span>Maximum matches</span><select aria-label="Maximum matches" value={maxLegs} onChange={(event) => setMaxLegs(event.target.value)}>{[2, 3, 4, 5, 6, 7, 8, 9, 10].map((count) => <option key={count} value={count}>{count} matches</option>)}</select><small>Only qualified pool picks are used</small></label>
-          <button className="generate-button" type="submit" disabled={busy}>
-            {busy ? <><LoaderCircle className="spin" size={18} /> Building your code…</> : <><Sparkles size={18} /> Generate code</>}
-          </button>
+          <div className="button-row">
+            <button className="generate-button" type="submit" disabled={busy}>
+              {busy ? <><LoaderCircle className="spin" size={18} /> Building your code…</> : <><Sparkles size={18} /> Generate code</>}
+            </button>
+            <button className="shuffle-button" type="button" disabled={busy} onClick={() => void generate(null, true)}>
+              {busy ? <LoaderCircle className="spin" size={18} /> : <><Sparkles size={18} /> Shuffle</>}
+            </button>
+          </div>
         </form>
-        <p className="pool-note">Every match must be in the next 48 hours and have significant H2H evidence, recent-form evidence, or both.</p>
+        <p className="pool-note">Selections come from the rolling 5-day verified pool and can include goals, corners, cards, fouls, and result markets when the evidence passes.</p>
       </section>
 
       {error && <div className="message error" role="alert">{error}</div>}

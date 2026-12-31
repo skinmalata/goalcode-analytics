@@ -43,7 +43,7 @@ services:
       - key: FOOTBALL_DATA_PROVIDER
         value: sportybet
       - key: POOL_HORIZON_HOURS
-        value: "48"
+        value: "120"
       - key: TARGET_ODDS_MIN
         value: "3.0"
       - key: TARGET_ODDS_MAX

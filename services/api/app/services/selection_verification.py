@@ -16,6 +16,13 @@ from app.core.logging import get_logger
 from app.providers.http_client import ResilientHttpClient
 from packages.prediction_engine.markets.grading import MatchScore, grade_prediction
 
+
+def _optional_int(value: Any) -> int | None:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
 logger = get_logger("services.selection_verification")
 
 TEAM_ALIASES: dict[str, str] = {
@@ -129,6 +136,7 @@ class IndependentSelectionVerifier:
             transport=transport,
         )
         self._cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._known: set[str] | None = None
         self._lock = asyncio.Lock()
         self._ttl = 30 * 60.0
 
@@ -176,6 +184,13 @@ class IndependentSelectionVerifier:
                             continue
                         if not raw.get("HomeTeam") or not raw.get("AwayTeam") or not raw.get("Date"):
                             continue
+                        home_yellow = _optional_int(raw.get("HY"))
+                        away_yellow = _optional_int(raw.get("AY"))
+                        home_red = _optional_int(raw.get("HR"))
+                        away_red = _optional_int(raw.get("AR"))
+                        cards = None
+                        if None not in (home_yellow, away_yellow, home_red, away_red):
+                            cards = home_yellow + away_yellow + home_red + away_red
                         rows.append({
                             "date": self._parse_date(raw["Date"]),
                             "league": league,
@@ -183,14 +198,45 @@ class IndependentSelectionVerifier:
                             "away": raw["AwayTeam"].strip(),
                             "home_goals": home_goals,
                             "away_goals": away_goals,
+                            "half_time_home_goals": _optional_int(raw.get("HTHG")),
+                            "half_time_away_goals": _optional_int(raw.get("HTAG")),
+                            "home_corners": _optional_int(raw.get("HC")),
+                            "away_corners": _optional_int(raw.get("AC")),
+                            "home_fouls": _optional_int(raw.get("HF")),
+                            "away_fouls": _optional_int(raw.get("AF")),
+                            "total_cards": cards,
                         })
             rows.sort(key=lambda item: item["date"])
             self._cache = (time.monotonic(), rows)
+            self._known = {name for row in rows for name in (row["home"], row["away"])}
             return rows
 
     @staticmethod
-    def _grade(market: str, selection: str, home_goals: int, away_goals: int) -> str:
-        return grade_prediction(market, selection, MatchScore(home_goals, away_goals)).outcome
+    def _grade(market: str, selection: str, score: MatchScore) -> str:
+        return grade_prediction(market, selection, score).outcome
+
+    @staticmethod
+    def _oriented_score(row: dict[str, Any], *, subject: str, subject_role: str) -> MatchScore:
+        subject_was_home = row["home"] == subject
+        own = {key: row.get(f"home_{key}") if subject_was_home else row.get(f"away_{key}")
+               for key in ("goals", "corners", "fouls", "half_time_goals")}
+        opp = {key: row.get(f"away_{key}") if subject_was_home else row.get(f"home_{key}")
+               for key in ("goals", "corners", "fouls", "half_time_goals")}
+        if subject_role == "home":
+            home, away = own, opp
+        else:
+            home, away = opp, own
+        return MatchScore(
+            home_score=home["goals"],
+            away_score=away["goals"],
+            half_time_home_score=home["half_time_goals"],
+            half_time_away_score=away["half_time_goals"],
+            home_corners=home["corners"],
+            away_corners=away["corners"],
+            home_fouls=home["fouls"],
+            away_fouls=away["fouls"],
+            total_cards=row.get("total_cards"),
+        )
 
     async def verify(
         self,
@@ -201,28 +247,27 @@ class IndependentSelectionVerifier:
         selection: str,
     ) -> VerificationResult:
         rows = await self._load_matches()
-        known = {name for row in rows for name in (row["home"], row["away"])}
+        known = self._known or {name for row in rows for name in (row["home"], row["away"])}
         home_name = _canonical(home, known)
         away_name = _canonical(away, known)
         if not home_name or not away_name or home_name == away_name:
             return VerificationResult(False, f"Independent results unavailable for {home} vs {away}")
 
-        home_recent: list[tuple[int, int]] = []
-        away_recent: list[tuple[int, int]] = []
-        h2h: list[tuple[int, int]] = []
+        home_recent: list[MatchScore] = []
+        away_recent: list[MatchScore] = []
+        h2h: list[MatchScore] = []
         for row in rows:
             h, a = row["home"], row["away"]
-            hg, ag = row["home_goals"], row["away_goals"]
             if {h, a} == {home_name, away_name}:
-                h2h.append((hg, ag) if h == home_name else (ag, hg))
+                h2h.append(self._oriented_score(row, subject=home_name, subject_role="home"))
             elif h == home_name:
-                home_recent.append((hg, ag))
+                home_recent.append(self._oriented_score(row, subject=home_name, subject_role="home"))
             elif a == home_name:
-                home_recent.append((ag, hg))
+                home_recent.append(self._oriented_score(row, subject=home_name, subject_role="home"))
             elif h == away_name:
-                away_recent.append((ag, hg))
+                away_recent.append(self._oriented_score(row, subject=away_name, subject_role="away"))
             elif a == away_name:
-                away_recent.append((hg, ag))
+                away_recent.append(self._oriented_score(row, subject=away_name, subject_role="away"))
 
         home_recent = home_recent[-5:]
         away_recent = away_recent[-5:]
@@ -230,14 +275,14 @@ class IndependentSelectionVerifier:
         if len(home_recent) < 3 or len(away_recent) < 3:
             return VerificationResult(False, "Insufficient independent recent form (fewer than three matches per side)")
 
-        home_grades = [self._grade(market, selection, hg, ag) for hg, ag in home_recent]
-        away_grades = [self._grade(market, selection, hg, ag) for hg, ag in away_recent]
+        home_grades = [self._grade(market, selection, score) for score in home_recent]
+        away_grades = [self._grade(market, selection, score) for score in away_recent]
         home_hits = sum(grade == "won" for grade in home_grades)
         away_hits = sum(grade == "won" for grade in away_grades)
         form_hits = home_hits + away_hits
         form_trials = len(home_recent) + len(away_recent)
 
-        h2h_grades = [self._grade(market, selection, hg, ag) for hg, ag in h2h]
+        h2h_grades = [self._grade(market, selection, score) for score in h2h]
         h2h_hits = sum(grade == "won" for grade in h2h_grades)
         h2h_trials = len(h2h)
 

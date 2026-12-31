@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import MAX_POOL_HORIZON_HOURS
 from app.core.database import get_session
 from app.models.basketball import (
     BasketballCompetition, BasketballFixture, BasketballTeam, StrategyPick, StrategyRun,
@@ -118,7 +119,7 @@ async def update_guard(
     guard = await ensure_guard(session)
     for key, value in body.model_dump(exclude_none=True).items():
         setattr(guard, key, value)
-    guard.pool_hours_max = min(int(guard.pool_hours_max), 48)
+    guard.pool_hours_max = min(int(guard.pool_hours_max), MAX_POOL_HORIZON_HOURS)
     guard.target_odds_max = max(guard.target_odds_max, guard.target_odds_min)
     await session.commit()
     await record_audit(session, auth=auth, action="strategy.guard.update", resource_type="strategy",

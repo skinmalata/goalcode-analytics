@@ -1,7 +1,7 @@
-:root{color-scheme:dark;--bg:#071410;--panel:#0d1f19;--line:#1d3b30;--muted:#9fb8ad;--text:#f0fbf6;--green:#22e58b;--green-bright:#4dffae;--green-dark:#0d3b2a;--blue:#7ef2be}
+:root{color-scheme:dark;--bg:#10090b;--panel:#191114;--line:#39252b;--muted:#a99a9e;--text:#f8f3f4;--green:#f04452;--green-bright:#ff6b7a;--green-dark:#4a1c24;--blue:#ff9aa3}
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:'DM Sans',system-ui,sans-serif}
-body{background-image:radial-gradient(ellipse at 50% -10%,rgba(34,229,139,.14),transparent 42%)}
+body{background-image:radial-gradient(ellipse at 50% -10%,rgba(240,68,82,.12),transparent 40%)}
 button,input,select{font:inherit}
 .page-shell{width:min(100% - 36px,820px);margin:0 auto;padding:28px 0 44px}
 .brand-row{display:flex;align-items:center;justify-content:space-between}
@@ -29,7 +29,7 @@ button,input,select{font:inherit}
 .input-wrap{position:relative}
 .input-wrap input{padding-right:35px}
 .input-suffix{position:absolute;right:13px;top:14px;color:#8caa9b;font-size:14px}
-.generate-button{grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:9px;height:50px;margin-top:3px;border:0;border-radius:9px;background:var(--green);color:#042016;font-weight:700;font-size:15px;cursor:pointer;transition:background .15s,transform .15s}
+.generate-button{display:flex;align-items:center;justify-content:center;gap:9px;height:50px;margin-top:3px;border:0;border-radius:9px;background:var(--green);color:#042016;font-weight:700;font-size:15px;cursor:pointer;transition:background .15s,transform .15s}
 .generate-button:hover:not(:disabled){background:#46f0a5;transform:translateY(-1px)}
 .generate-button:disabled{opacity:.68;cursor:wait}
 .pool-note{margin:16px 0 0;text-align:center;color:#88a597;font-size:12px;line-height:1.5}
@@ -76,3 +76,9 @@ footer span{color:var(--green);padding:0 5px}
 .match-info>span{font-size:12px}
 .match-odds{font-size:16px}
 }
+.button-row{grid-column:1/-1;display:grid;grid-template-columns:1fr auto;gap:10px;align-items:stretch}
+.shuffle-button{display:flex;align-items:center;justify-content:center;gap:8px;min-width:132px;height:50px;border:1px solid #5a2a33;border-radius:9px;background:#201216;color:#f4dfe2;font-weight:700;font-size:14px;cursor:pointer}
+.shuffle-button:hover:not(:disabled){border-color:var(--green);background:#2a171c}
+.shuffle-button:disabled{opacity:.68;cursor:wait}
+@media(max-width:560px){.button-row{grid-template-columns:1fr}}
+.button-row .generate-button{grid-column:auto;margin-top:0}
