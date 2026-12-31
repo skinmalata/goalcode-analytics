@@ -57,7 +57,7 @@ async def generate_sporty_code(
                     headers={"Retry-After": "10"},
                 )
             try:
-                refresh_result = _pool_refresh_task.result()
+                _pool_refresh_task.result()
             except Exception as refresh_error:
                 _pool_refresh_task = None
                 raise HTTPException(
@@ -65,8 +65,6 @@ async def generate_sporty_code(
                     detail="Pool refresh failed. Please retry shortly.",
                 ) from refresh_error
             _pool_refresh_task = None
-            if not refresh_result.picks:
-                raise ValueError("The pool refreshed, but no selections passed the H2H or recent-form evidence rules")
             return await create_code_from_pool(session, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

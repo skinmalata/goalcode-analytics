@@ -1014,15 +1014,13 @@ async def create_code_from_pool(
         .order_by(Prediction.calibrated_probability.desc(), Fixture.kickoff_at)
         .limit(1200)
     )).all()
-    if not rows:
-        raise ValueError("No evidence-qualified selections are available in the current pool window")
 
     fixtures = [fixture for _, fixture in rows]
     team_ids = {str(team_id) for fixture in fixtures for team_id in (fixture.home_team_id, fixture.away_team_id)}
-    teams = (await session.execute(select(Team).where(Team.id.in_(team_ids)))).scalars().all()
+    teams = (await session.execute(select(Team).where(Team.id.in_(team_ids)))).scalars().all() if team_ids else []
     team_names = {str(team.id): team.name for team in teams}
     competition_ids = {str(fixture.competition_id) for fixture in fixtures}
-    competitions = (await session.execute(select(Competition).where(Competition.id.in_(competition_ids)))).scalars().all()
+    competitions = (await session.execute(select(Competition).where(Competition.id.in_(competition_ids)))).scalars().all() if competition_ids else []
     competition_names = {str(comp.id): comp.name for comp in competitions}
     weights = await get_learning_weights(session)
 
@@ -1034,8 +1032,8 @@ async def create_code_from_pool(
             event for event in index.get("events", []) if event.get("sport") == "football"
         ])
         candidates: list[dict[str, Any]] = []
-        seen_pairs: set[tuple[str, str, str]] = set()
-        matched_events: dict[str, tuple[dict[str, Any], Fixture]] = {}
+        seen_pairs: set[tuple[str, str, str, str]] = set()
+        matched_events: dict[str, tuple[dict[str, Any], Fixture | None, str, str]] = {}
         for prediction, fixture in rows:
             evidence_sources = [
                 str(source) for source in (prediction.evidence_sources or [])
@@ -1051,7 +1049,7 @@ async def create_code_from_pool(
                 continue
             if not event.get("markets") or not (event.get("totals") or {}):
                 event = await _enrich_event(event, provider)
-            matched_events[str(event["event_id"])] = (event, fixture)
+            matched_events[str(event["event_id"])] = (event, fixture, competition_names.get(str(fixture.competition_id), event.get("competition", "")), fixture.kickoff_at.isoformat())
             odds = event.get("odds") or {}
             for market, selection, native, calculated_price in _native_candidates_for_prediction(prediction, event, odds):
                 price = _selection_price(event, native) or calculated_price
@@ -1075,20 +1073,42 @@ async def create_code_from_pool(
                     "evidence_sources": evidence_sources,
                     "home": home,
                     "away": away,
-                    "kickoff_at": fixture.kickoff_at,
+                    "kickoff_at": fixture.kickoff_at.isoformat(),
+                    "competition": competition_names.get(str(fixture.competition_id), event.get("competition", "")),
                 })
-        for event, fixture in matched_events.values():
+        # Fallback: build directly from SportyBet upcoming events so the pool is not
+        # empty when DB prediction rows are missing/stale. Independent verification
+        # still gates every candidate.
+        if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
+            now_date = now.date().isoformat()
+            end_date = end.date().isoformat()
+            for event in index.get("events", []):
+                if event.get("sport") != "football":
+                    continue
+                event_id = str(event.get("event_id") or "")
+                if not event_id or event_id in matched_events:
+                    continue
+                date_str = str(event.get("date") or "")
+                if not date_str or date_str < now_date or date_str > end_date:
+                    continue
+                kickoff_at = str(event.get("kickoff_at") or "")
+                if not (event.get("totals") or {}) and len(matched_events) < 40:
+                    event = await _enrich_event(event, provider)
+                matched_events[event_id] = (event, None, event.get("competition") or event.get("league") or "", kickoff_at)
+                if len(matched_events) >= 180:
+                    break
+        for event, _fixture, competition, kickoff_at in matched_events.values():
             for market, selection, native in event_native_candidates(event):
                 price = _selection_price(event, native)
                 if not price or price < MIN_LEG_ODDS:
                     continue
-                key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]), str(native.get("specifier")))
+                key = (str(event["event_id"]), str(native["marketId"]), str(native["outcomeId"]), str(native.get("specifier") or ""))
                 if key in seen_pairs:
                     continue
                 seen_pairs.add(key)
                 candidates.append({
                     "prediction": None,
-                    "fixture": fixture,
+                    "fixture": _fixture,
                     "event": event,
                     "native": native,
                     "odds": price,
@@ -1100,7 +1120,8 @@ async def create_code_from_pool(
                     "evidence_sources": [],
                     "home": event.get("home") or "",
                     "away": event.get("away") or "",
-                    "kickoff_at": fixture.kickoff_at,
+                    "kickoff_at": kickoff_at,
+                    "competition": competition,
                 })
     finally:
         if owns_provider:
@@ -1148,7 +1169,10 @@ async def create_code_from_pool(
     candidates = verified_candidates
 
     if len({str(item["event"]["event_id"]) for item in candidates}) < 2:
-        raise ValueError("Fewer than two pool selections match SportyBet fixtures and pass independent verification")
+        raise ValueError(
+            "No independently verified selections are available right now. "
+            "Try again shortly or use Shuffle after the next pool refresh (only matches passing football-data recent-form/H2H checks are minted)."
+        )
 
     options: list[tuple[float, list[dict[str, Any]], float]] = []
     seen_combos: set[tuple[str, ...]] = set()
@@ -1217,8 +1241,8 @@ async def create_code_from_pool(
         {
             "home_team": item["home"],
             "away_team": item["away"],
-            "competition": competition_names.get(str(item["fixture"].competition_id), item["event"].get("competition", "")),
-            "kickoff_at": item["fixture"].kickoff_at.isoformat(),
+            "competition": item.get("competition") or competition_names.get(str(getattr(item.get("fixture"), "competition_id", "")), item["event"].get("competition", "")),
+            "kickoff_at": item.get("kickoff_at") or (item["fixture"].kickoff_at.isoformat() if item.get("fixture") is not None else ""),
             "market": item["market"],
             "selection": item["selection"],
             "odds": item["odds"],
